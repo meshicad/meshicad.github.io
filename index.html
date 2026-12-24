@@ -2968,11 +2968,11 @@ function swBoundary(ps,need,fileName,inspect=false,repair=false){
   let origin,x,y;
   for(const face of faces.values()){
    const support=geom.get(face.surface);
-   if(![50,51,52].includes(support.t))return;
+   if(![50,51,52].includes(support?.t))return;
    const pair=[];
    for(let k=face.loop;k!==1;k=loops.get(k).next){
-    const f=fins.get(loops.get(k).first),c=geom.get(edges.get(f.edge).curve);
-    if(c.t!==31||f.next!==loops.get(k).first||pair.length>=2)return;
+    const f=fins.get(loops.get(k).first),c=geom.get(edges.get(f.edge)?.curve);
+    if(c?.t!==31||f.next!==loops.get(k).first||pair.length>=2)return;
     if(!origin){origin=c.p;x=c.n;y=c.a.slice(6,9)}
     const offset=sub(c.p,origin),h=dot(offset,x);
     if(norm(sub(offset,x.map(v=>v*h)))>1e-7||Math.abs(Math.abs(dot(c.n,x))-1)>1e-10)return;
@@ -3021,13 +3021,14 @@ function swBoundary(ps,need,fileName,inspect=false,repair=false){
   const polygons=[],sides=new Map;
   for(const face of faces.values()){
    const g=geom.get(face.surface);
-   if(![50,51].includes(g.t))return;
+   if(![50,51].includes(g?.t))return;
    const bounds=[];
    for(let index=face.loop;index!==1;index=loops.get(index).next){
     const l=loops.get(index),row=[];
     let k=l.first;
     do{
-     const f=fins.get(k),c=geom.get(edges.get(f.edge).curve);
+     const f=fins.get(k),c=geom.get(edges.get(f.edge)?.curve);
+     if(c?.t!==30&&c?.t!==31)return;
      row.push({v:f.vertex,c,f,adj:loops.get(fins.get(f.mate).loop).face});k=f.next
     }while(k!==l.first);
     bounds.push(row)
@@ -3094,7 +3095,17 @@ function swBoundary(ps,need,fileName,inspect=false,repair=false){
   return {format:"editor3d",name:fileName.replace(/\.sldprt$/i,""),version:1,rollback:null,base:null,features,
    recognition:{kind:"SLDPRT",source:fileName,route:"Extrusion",operations:features.length/2}}
  }
- return {step,project:repair||shellSizes.length>1||[...faces.values()].some(f=>extended.has(f.surface))?null:lathe()||prism(),micro:micro.size,verification:{partition:true,faceCount:faces.size,vertices:coordinates,surfaces:[],repaired:skipped.size,shellSizes,sharedCylinders,cylinders:sharedCylinders?[...faces.values()].filter(f=>surfaceKinds.get(f.surface)===51).length:0}}
+ // A failure in optional feature inference must not discard an already
+ // translated shell. The STEP still goes through the engine's CAD checks.
+ let project=null;
+ if(!repair&&shellSizes.length===1&&![...faces.values()].some(f=>extended.has(f.surface))){
+  for(const infer of [lathe,prism]){
+   try{project=infer()||null}
+   catch(error){console.warn("SLDPRT · Reconocimiento de operaciones",error)}
+   if(project)break
+  }
+ }
+ return {step,project,micro:micro.size,verification:{partition:true,faceCount:faces.size,vertices:coordinates,surfaces:[],repaired:skipped.size,shellSizes,sharedCylinders,cylinders:sharedCylinders?[...faces.values()].filter(f=>surfaceKinds.get(f.surface)===51).length:0}}
 }
 // Read a named stream from a compound SolidWorks document. The same
 // Parasolid parser consumes both normal and mini-sector chains.
@@ -3688,7 +3699,7 @@ async function parseBlob(blob,fileName,key2,job=null){
     }catch(e){check();if(e.message==="occt")throw e}
    }
   }
-  if(mode==="auto"&&!pluginError){
+  if(mode==="auto"&&!pluginError&&swPlugin.token){
    const converted=await tryPlugin();
    if(converted)return converted
   }
