@@ -1112,6 +1112,66 @@ function settle(S,sheet){
  }catch(e){if(crashErr(e))throw e;return null}
  finally{L.forEach(f=>f.delete());ed.delete();ctx.delete()}
 }
+// On a surface that closes on itself, the usual repairs may take a hole for a
+// piece of its own when its border is written one turn away: the hole ends up
+// closed by a lid. In our own files every face has its own surface, so two faces
+// on the same one come from such a cut, and one inside the other is a hole.
+function openHoles(S){
+ const groups=new Map,ctx=new oc.Handle_ShapeBuild_ReShape_2(new oc.ShapeBuild_ReShape),re=ctx.get(),B=new oc.BRep_Builder,FWD=oc.TopAbs_Orientation.TopAbs_FORWARD;
+ let opened=0;const faces=explore(S,T().TopAbs_FACE).map(f0=>{const f=oc.TopoDS.Face_1(f0);f0.delete();return f});
+ try{
+  for(const f of faces){const h=oc.BRep_Tool.Surface_2(f),k=h.get().$$.ptr;h.delete();(groups.get(k)||groups.set(k,[]).get(k)).push(f)}
+  for(const G of groups.values()){
+   if(G.length<2)continue;
+   const L=G.map(f=>{
+    const ad=new oc.BRepAdaptor_Surface_2(f,false),plain=f.Oriented(FWD),wires=explore(plain,T().TopAbs_WIRE).map(w=>oc.TopoDS.Wire_1(w)),pts=[];plain.delete();
+    const turn=[ad.IsUPeriodic()?ad.UPeriod():0,ad.IsVPeriodic()?ad.VPeriod():0];ad.delete();
+    if(wires.length===1)for(const e0 of explore(wires[0],T().TopAbs_EDGE)){
+     const e=oc.TopoDS.Edge_1(e0),c=new oc.BRepAdaptor_Curve2d_2(e,f),a=c.FirstParameter(),b=c.LastParameter();
+     for(const k of [0,.25,.5,.75]){const p=c.Value(a+(b-a)*k);pts.push([p.X(),p.Y()]);p.delete()}
+     c.delete();e.delete();e0.delete()
+    }
+    return{f,wires,pts,turn,holes:[]}
+   });
+   for(const g of L){
+    if(!g.pts.length)continue;
+    for(const h of L){
+     if(h===g||h.lid)continue;
+     const k=new oc.BRepTopAdaptor_FClass2d(h.f,1e-7),IN=oc.TopAbs_State.TopAbs_IN;
+     const inside=(u,v)=>g.pts.every(q=>{const p=new oc.gp_Pnt2d_3(q[0]+u,q[1]+v);try{return k.Perform(p,false)===IN}finally{p.delete()}});
+     let move=null;
+     for(const i of g.turn[0]?[0,1,-1,2,-2]:[0])for(const j of g.turn[1]?[0,1,-1,2,-2]:[0])if(!move&&inside(i*g.turn[0],j*g.turn[1]))move=[i*g.turn[0],j*g.turn[1]];
+     k.delete();
+     if(move){g.lid=true;h.holes.push([g,move]);break}
+    }
+   }
+   for(const h of L){
+    if(h.lid||!h.holes.length)continue;
+    const plain=h.f.Oriented(FWD),nf=oc.TopoDS.Face_1(plain.EmptyCopied());plain.delete();
+    for(const w of h.wires)B.Add(nf,w);
+    for(const [g,[u,v]] of h.holes){
+     const w=g.wires[0];
+     if(u||v){
+      const step=new oc.gp_Vec2d_4(u,v),seen=new Set;
+      for(const e0 of explore(w,T().TopAbs_EDGE)){
+       const e=oc.TopoDS.Edge_1(e0),a=new oc.BRepAdaptor_Curve2d_2(e,g.f),c=a.Curve(),k=c.get().$$.ptr;
+       if(!seen.has(k)){seen.add(k);c.get().Translate_1(step)}
+       c.delete();a.delete();e.delete();e0.delete()
+      }
+      step.delete()
+     }
+     // Turned the way a hole goes: alone on the face, it leaves the outside in.
+     const only=oc.TopoDS.Face_1(nf.EmptyCopied());B.Add(only,w);
+     const k=new oc.BRepTopAdaptor_FClass2d(only,1e-7),hole=k.PerformInfinitePoint()===oc.TopAbs_State.TopAbs_IN;k.delete();only.delete();
+     B.Add(nf,hole?w:w.Reversed());opened++;re.Remove(g.f)
+    }
+    re.Replace(h.f,nf.Oriented(h.f.Orientation_1()))
+   }
+   L.forEach(x=>x.wires.forEach(w=>w.delete()))
+  }
+  return opened?re.Apply(S,T().TopAbs_SHAPE):S
+ }finally{faces.forEach(f=>f.delete());B.delete();ctx.delete()}
+}
 function quickTransfer(name){
  let reader=null,done=false;
  try{
@@ -1134,8 +1194,9 @@ function quickTransfer(name){
 }
 // A STEP written here from a SLDPRT carries no colours, so it can take the
 // quick way without the original at hand. "sheet": with loose surfaces.
+const ownHead=bytes=>new TextDecoder("latin1").decode(bytes.subarray(0,400)).includes("'part.step','2000-01-01T00:00:00'");
 function ownStep(bytes){
- if(!new TextDecoder("latin1").decode(bytes.subarray(0,400)).includes("'part.step','2000-01-01T00:00:00'"))return false;
+ if(!ownHead(bytes))return false;
  return new TextDecoder("latin1").decode(bytes).includes("OPEN_SHELL('")?"sheet":true
 }
 function readShapeFile(bytes,ext,progress,swCheck,again){lastStepReader=null;if(ext==="sldprt")return swPart(bytes,progress);const name="/in_"+ ++fileNo+"."+ext;oc.FS.writeFile(name,bytes);try{if(ext==="brep"){const S=new oc.TopoDS_Shape;const B=new oc.BRep_Builder;if(!oc.BRepTools.Read_2(S,name,B,PR())||S.IsNull())throw new Error("empty");return[{S0:S,loc:new oc.TopLoc_Location_1,name:"",color:null,ct:null}]}
@@ -1193,7 +1254,7 @@ return parts}finally{try{oc.FS.unlink(name)}catch(e){}}}function load(...args){
   quickUsed=quickSound=false;quickTorn=null;slowWay=true;try{const r=loadBody(...args);r.quick=false;return r}finally{slowWay=false}
  }
 }
-function loadBody(id,bytes,ext,progress,restore,emit,swCheck,quick,own){const start=performance.now();free(id);progress&&progress("Leyendo geometría…");const parts=readShapeFile(bytes,ext,progress,swCheck,restore?quick:!swCheck&&own);const read=performance.now();const raw=[],loose=[];parts.forEach(p=>bodiesFromPart(p,raw,loose));looseBodies(loose).forEach(b=>raw.push(b));if(!raw.length)throw new Error("empty");
+function loadBody(id,bytes,ext,progress,restore,emit,swCheck,quick,own){const start=performance.now();free(id);progress&&progress("Leyendo geometría…");const parts=readShapeFile(bytes,ext,progress,swCheck,restore?quick:!swCheck&&own);if(ext==="step"&&ownHead(bytes))for(const p of parts)p.S0=openHoles(p.S0);const read=performance.now();const raw=[],loose=[];parts.forEach(p=>bodiesFromPart(p,raw,loose));looseBodies(loose).forEach(b=>raw.push(b));if(!raw.length)throw new Error("empty");
 // Joining bore sectors changes the face count on purpose. Check the body
 // exactly as it was read, before its sectors are joined into full bands.
 if(swCheck){
@@ -1420,6 +1481,9 @@ function verifySW(id,result,reference){
   try{expect(test.IsValid_2())}finally{test.delete()}
  }
  const faces=explore(S,T().TopAbs_FACE),remaining=surfaces.slice();
+ // Tiny contours touch the larger ones. A face cut in pieces to fit them in is
+ // no longer the one in the file.
+ if(reference.micro)expect(faces.length<=reference.faceCount);
  // Original vertices that are not a vertex of the imported solid.
  function absent(){
   const keys=new Map;
@@ -2515,7 +2579,7 @@ function setEdgeHover(o){if(o===edgeHov&&(!o||o.parent===holderG))return;if(edge
 }
 const quickCAD=(()=>{
  // Incrementar al cambiar la lectura o reconstrucción de geometría, incluidos los proyectos E3D.
- const engineVersion='engine-v15-sldprt-settle';
+ const engineVersion='engine-v18-sldprt-rings';
  const waiting=new Map(),MB=1048576,limit=(navigator.deviceMemory||4)<=4?32:128;
  let dbp;
  function db(){
@@ -2952,7 +3016,7 @@ function swPairRings(list){
  return list
 }
 function swMerge(list){
- const parts=list.map(r=>r.verification),data=[];
+ const roots=list.map(r=>r.verification),parts=roots.flatMap(p=>p.parts||[p]),data=[];
  let shift=0,head,tail;
  for(const {step} of list){
   const a=step.indexOf("DATA;\n")+6,b=step.indexOf("ENDSEC;",a),body=step.slice(a,b);
@@ -2966,7 +3030,7 @@ function swMerge(list){
  }
  const sum=k=>parts.reduce((s,p)=>s+p[k],0);
  return {step:head+data.join("")+tail,project:null,micro:0,verification:{partition:true,surfaces:[],repaired:0,parts,
-  gap:Math.max(0,...parts.map(p=>p.gap||0)),faceCount:sum("faceCount"),sharedCylinders:sum("sharedCylinders"),cylinders:sum("cylinders"),
+  gap:Math.max(0,...roots.map(p=>p.gap||0)),faceCount:sum("faceCount"),sharedCylinders:sum("sharedCylinders"),cylinders:sum("cylinders"),
   vertices:parts.flatMap(p=>p.vertices),shellSizes:parts.flatMap(p=>p.shellSizes)}}
 }
 function swBoundary(ps,need,fileName,inspect=false,mode=false){
@@ -3596,7 +3660,7 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
   need(Number.isFinite(lo)&&Number.isFinite(hi)&&hi!==lo,"intervalo de curva");
   // Some trims extend the terminal span slightly. Require both stored
   // endpoints to agree after evaluation, even for this small overrun.
-  const slack=(tr?1e-4:1e-5)*(c.end-c.start);
+  const slack=(tr?c.periodic?1e-4:1e-2:1e-5)*(c.end-c.start);
   if(!c.periodic)need(Math.min(lo,hi)>=c.start-slack&&Math.max(lo,hi)<=c.end+slack,"dominio de curva");
   else need(Math.abs(hi-lo)<=c.end-c.start+slack,"periodo de curva");
   if(tr)need(distance(q.value(lo),tr.start)<1e-5&&distance(q.value(hi),tr.end)<1e-5,"extremos de recorte");
@@ -4607,7 +4671,7 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
    }
    shells[f.shell]=(shells[f.shell]||0)+1
   }
-  return {bytes:ps.length,solid:regions.size>0,faces:faces.size,shells,types,analyticTrims,splineFaces,controlPoints,complete:faces.size===possible.length}
+  return {bytes:ps.length,solid:regions.size>0,faces:faces.size,shells,types,analyticTrims,splineFaces,controlPoints,complete:faces.size===possible.length,points:[...verts.values()].map(id=>pts.get(id)).filter(Boolean)}
  }
  need(possible.every(f=>faces.has(f.id)||!loops.has(f.loop)||loops.get(f.loop).face!==f.id),"referencia de cara incompleta");
  // A sphere or a torus is a solid of one face.
@@ -4966,6 +5030,45 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
   if(gap<.5)return x;
   const w=move(x.map(v=>v*Math.cos(mid)),y,Math.sin(mid)),l=norm(w);return w.map(v=>v/l)
  }
+ // A whole ring with a bite out of it: every border runs around a hole, and
+// nothing in the file says where the rest ends. Read that way, the bite alone
+// is taken for the face. Close the ring on itself with its two seams, set as
+// far from the holes as they go.
+ function wholeRing(face,c,n,x,R,r,outward){
+  if(!(R>r+1e-6)||face.loop===1)return null;
+  const y=cross(n,x),U=[],V=[],near=a=>a-2*Math.PI*Math.round(a/(2*Math.PI));
+  for(let k=face.loop,i=0;k!==1;k=loops.get(k).next){
+   const list=[];let id=loops.get(k).first;const stop=id;
+   do{
+    const f=fins.get(id),m=fins.get(f?.mate),a=pts.get(verts.get(m?.vertex)),at=edgeTrack.get(f?.edge),part=[];
+    if(!m||!at&&!a)return null;
+    if(a)part.push(a);
+    // A border can reach far between two of its corners: follow it closely.
+    if(at)for(let j=a?1:0;j<32;j++)part.push(at(f.plus?j/32:1-j/32));
+    list.push(...part.map(p=>{const d=sub(p,c),h=dot(d,n),a=dot(d,x),b=dot(d,y);return [Math.atan2(b,a),Math.atan2(h,Math.hypot(a,b)-R)]}));id=f.next
+   }while(id!==stop&&list.length<4096);
+   if(list.length<3||++i>64)return null;
+   let u=0,v=0,area=0;
+   list.forEach((p,j)=>{
+    const q=list[(j+1)%list.length],du=near(q[0]-p[0]),dv=near(q[1]-p[1]);
+    area+=u*dv-v*du;u+=du;v+=dv;U.push(p[0]);V.push(p[1])
+   });
+   if(Math.abs(u)>1||Math.abs(v)>1||!((outward?-area:area)>1e-9))return null
+  }
+  const open=list=>{
+   const s=list.map(w=>w<0?w+2*Math.PI:w).sort((a,b)=>a-b);let gap=s[0]+2*Math.PI-s.at(-1),mid=s.at(-1)+gap/2;
+   for(let i=1;i<s.length;i++)if(s[i]-s[i-1]>gap){gap=s[i]-s[i-1];mid=s[i-1]+gap/2}
+   return gap<.05?null:mid
+  };
+  const u=open(U),v=open(V);need(u!==null&&v!==null,"toro rodeado");
+  const out=move(x.map(w=>w*Math.cos(u)),y,Math.sin(u)),side=cross(n,out),h=r*Math.sin(v),w=R+r*Math.cos(v);
+  const p=move(move(c,out,w),n,h),tip=vertex(-face.id-2e9,p);
+  const ring=add("EDGE_CURVE('',"+tip+","+tip+","+add("CIRCLE('',"+place(move(c,n,h),n,out)+","+real(w)+")")+",.T.)");
+  const tube=add("EDGE_CURVE('',"+tip+","+tip+","+add("CIRCLE('',"+place(move(c,out,R),side.map(q=>-q),move(out.map(q=>q*Math.cos(v)),n,Math.sin(v)))+","+real(r)+")")+",.T.)");
+  const go=(e,s)=>add("ORIENTED_EDGE('',*,*,"+e+","+bool(s)+")");
+  const list=[go(ring,true),go(tube,true),go(ring,false),go(tube,false)];
+  return add("FACE_OUTER_BOUND('',"+add("EDGE_LOOP('',("+(outward?list:[go(tube,true),go(ring,true),go(tube,false),go(ring,false)]).join(",")+"))")+",.T.)")
+ }
  function sphereFrame(face,c,outward){
   const loop=loops.get(face.loop);
   if(loop&&loop.next!==1)return bandFrame(face,c);
@@ -5005,7 +5108,7 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
   const v=move(x,n,-dot(x,n));
   return v.map(a=>a/norm(v))
  }
- const edgePoints=new Map,mid3=(a,b)=>a.map((v,i)=>(v+b[i])/2);
+ const edgePoints=new Map,edgeTrack=new Map,mid3=(a,b)=>a.map((v,i)=>(v+b[i])/2);
  function makeEdge(id,f){
   const e=edges.get(f.edge),m=fins.get(f.mate);
   need(e&&m&&m.edge===f.edge&&m.mate===id&&f.plus!==m.plus&&[id,f.mate].includes(e.first),"arista sin pareja");
@@ -5034,7 +5137,7 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
   // the file itself states, or as an ordinary bridged gap. Always reported.
   const soft=(v,d)=>{
    if(!(gaps||sheet)||!A||!B)return false;
-   const stated=sheet&&d<=Math.min(1,vertexTol.get(v)??0)+1e-6;
+   const stated=d<=Math.min(sheet?1:.35,vertexTol.get(v)??0)+1e-6&&(sheet||vertexTol.get(v)<distance(A,B));
    if(!stated&&!(d<=.35&&d<distance(A,B)/4))return false;
    widest=Math.max(widest,d);bridged.add(f.edge);return true
   };
@@ -5064,10 +5167,16 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
     const a=trims.get(f.curve),b=trims.get(m.curve);
     return a&&b&&distance(p,t===Number(f.plus)?a.end:a.start)<=limit&&distance(p,t===Number(m.plus)?b.end:b.start)<=limit
    };
-   need(A&&B&&matches(beg,A,0)&&matches(end,B,1),"vértice de curva");
+   if(!(A&&B&&matches(beg,A,0)&&matches(end,B,1))){
+    // A loose surface closes no body. Where the file leaves a tiny border away
+    // from its own corners, join the corners, and say how far it was.
+    const off=sheet&&A&&B&&beg!==end&&distance(A,B)>1e-4?Math.max(distance(A,span(q,0)),distance(B,span(q,1))):1;
+    need(off<=.1&&distance(A,B)<=.1,"vértice de curva");
+    widest=Math.max(widest,off);bridged.add(f.edge);edgePoints.set(f.edge,[mid3(A,B)]);return null
+   }
    const whole=!q.surface&&q.lo===q.c.start&&q.hi===q.c.end;
    const fitted=whole?q.c:fitTrace(q);
-   edgePoints.set(f.edge,[.25,.5,.75].map(x=>span(q,x)));
+   edgePoints.set(f.edge,[.25,.5,.75].map(x=>span(q,x)));edgeTrack.set(f.edge,x=>span(q,x));
    return fitted
    };
    const start=[beg,end,A,B];
@@ -5077,7 +5186,7 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
     [beg,end,A,B]=start;
     try{curve=draw(!first)}catch(again){if(work<=0)throw again;throw error}
    }
-   curve=splineCurve(curve);sense=true
+   curve=curve?splineCurve(curve):add("LINE('',"+point(A)+","+add("VECTOR('',"+dir(sub(B,A).map(x=>x/distance(A,B)))+",1.)")+")");sense=true
   }else{
   need(ownsCurve(trim??g)&&(g.t===30||g.t===31||g.t===32),"curva no soportada");
   const round=trim&&g.t!==30&&beg===1&&end===1&&distance(trim.start,trim.end)<1e-5;
@@ -5109,7 +5218,8 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
    }
    const turn=q=>{const d=sub(q,p);return Math.atan2(dot(d,y)/minor,dot(d,x)/r)};
    let from=turn(A),size=beg===end?2*Math.PI:((turn(B)-from)*(sense?1:-1)%(2*Math.PI)+2*Math.PI)%(2*Math.PI);
-   edgePoints.set(f.edge,[.25,.5,.75].map(k=>{const h=from+(sense?1:-1)*size*k;return move(move(p,x,r*Math.cos(h)),y,minor*Math.sin(h))}));
+   const track=k=>{const h=from+(sense?1:-1)*size*k;return move(move(p,x,r*Math.cos(h)),y,minor*Math.sin(h))};
+   edgePoints.set(f.edge,[.25,.5,.75].map(track));edgeTrack.set(f.edge,track);
    const axis=place(p,n,x);
    curve=add(t===32?"ELLIPSE('',"+axis+","+real(r)+","+real(minor)+")":"CIRCLE('',"+axis+","+real(r)+")")
 
@@ -5130,6 +5240,42 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
   const knots="("+mu.join(",")+"),("+mv.join(",")+"),"+vec(U)+","+vec(V)+",.UNSPECIFIED.";
   if(!rational)return add("B_SPLINE_SURFACE_WITH_KNOTS('',"+spec+","+knots+")");
   return add("(BOUNDED_SURFACE() B_SPLINE_SURFACE("+spec+") B_SPLINE_SURFACE_WITH_KNOTS("+knots+") GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE("+grid(q=>real(q.w))+") REPRESENTATION_ITEM('') SURFACE())")
+ }
+  // An edge from a vertex to itself, cut to no length at all, draws nothing.
+ // Take it out of its two contours; no point moves.
+ for(const [edge,e] of edges){
+  const f=fins.get(e.first),m=f&&fins.get(f.mate);
+  if(!m||m.edge!==edge||m.mate!==e.first||f.vertex===1||f.vertex!==m.vertex)continue;
+  const cuts=(e.curve===1?[f.curve,m.curve]:[e.curve]).map(id=>trims.get(id));
+  if(!cuts.every(t=>t&&(e.curve===1||t.owner===edge)&&t.lo===t.hi&&distance(t.start,t.end)<1e-9))continue;
+  const sides=[[e.first,f],[f.mate,m]].map(([id,x])=>{
+   const loop=loops.get(x.loop),face=faces.get(loop?.face),chain=[];
+   for(let k=face?.loop;k&&k!==1&&chain.length<65536;k=loops.get(k)?.next)chain.push(k);
+   return {id,x,loop,face,chain,point:x.next===id}
+  });
+  // A contour made of nothing else is a point on the face: leave it out too.
+  // When it is the only one, a plane, a cylinder or a cone holds no area
+  // inside it, and the face goes with it. A closed surface might be whole.
+  const bare=s=>s.point&&s.chain.length===1&&[50,51,52].includes(geom.get(s.face.surface)?.t)&&faces.has(s.face.prev)&&(s.face.next===1||faces.has(s.face.next));
+  if(!sides.every(s=>s.chain.includes(s.x.loop)&&(!s.point||s.chain.length>1||bare(s))))continue;
+  if(f.loop===m.loop||sides[0].face===sides[1].face&&sides.every(s=>s.point))continue;
+  for(const {id,x,loop,face,chain,point} of sides){
+   if(point&&chain.length===1){
+    faces.get(face.prev).next=face.next;
+    if(face.next!==1)faces.get(face.next).prev=face.prev;
+    faces.delete(face.id);
+    // Another face can lie on the same surface: it owns it from now on.
+    const g=geom.get(face.surface),heir=[...faces.values()].find(k=>k.surface===face.surface);
+    if(heir&&g.owner===face.id)g.owner=heir.id
+   }else if(point){
+    const at=chain.indexOf(x.loop);
+    if(at)loops.get(chain[at-1]).next=loop.next;else face.loop=loop.next
+   }else{
+    fins.get(x.prev).next=x.next;fins.get(x.next).prev=x.prev;
+    if(loop.first===id)loop.first=x.next
+   }
+  }
+  edges.delete(edge)
  }
   // Closed one-vertex coedges embedded inside larger wires can give
  // touching islands. Never remove a whole wire or an ordinary short edge.
@@ -5360,6 +5506,10 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
    bounds.push(add("FACE_BOUND('',"+add("EDGE_LOOP('',("+list.join(",")+"))")+",.T.)"));
    k=loop.next
   }
+  if(!sheet&&surface.t===54){
+   const whole=wholeRing(face,surface.p,surface.n,surface.a.slice(-3),mm(surface.a[6]),mm(surface.a[7]),same);
+   if(whole)bounds.unshift(whole)
+  }
   if(!bounds.length&&face.loop===1){
    // A closed sphere or torus has no edges. STEP marks it with one vertex.
    const p=mapper(face.surface)?.(0,0);
@@ -5579,6 +5729,7 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
  const verification={partition:true,faceCount:faces.size+tips,vertices:coordinates,surfaces:[],repaired:skipped.size,shellSizes,sharedCylinders,cylinders:cylinderCount};
  if(gaps){need(bridged.size>0,"sin huecos que cerrar");verification.gap=widest;verification.gaps=bridged.size;verification.slivers=slivers}
  if(sheet){verification.sheet=true;verification.gap=widest}
+ if(micro.size>skipped.size)verification.micro=micro.size;
  if(rims.length)verification.rims=rims;
  try{const rounds=roundEdges();if(rounds.length)verification.rounds=rounds}catch{}
  if(groups.length>1&&!sheet)verification.parts=groups.map(({start,end})=>{
@@ -7783,11 +7934,54 @@ function swActiveConfiguration(b){
  }
  return found.length===1?found[0]:null
 }
-async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=false,boundary=false,cache=null){
+// Points sorted into 1 mm cells. A point enters every cell its tolerance
+// reaches, so one look at a single cell is enough to find it.
+function swCells(size){
+ const cells=new Map,key=(x,y,z)=>x*73856093^y*19349663^z*83492791;
+ return {
+  add(p,mark){
+   const r=p.map(x=>[...new Set([Math.floor(x-size),Math.floor(x+size)])]);
+   for(const x of r[0])for(const y of r[1])for(const z of r[2]){
+    const id=key(x,y,z),list=cells.get(id);
+    if(list)list.push(p,mark);else cells.set(id,[p,mark])
+   }
+  },
+  each(x,y,z,use){
+   const list=cells.get(key(Math.floor(x),Math.floor(y),Math.floor(z)));
+   if(list)for(let i=0;i<list.length;i+=2){
+    const p=list[i];
+    if(Math.abs(p[0]-x)<=size&&Math.abs(p[1]-y)<=size&&Math.abs(p[2]-z)<=size)use(list[i+1])
+   }
+  }
+ }
+}
+// Share of the points of each body that the final display mesh of the file
+// shows. Every vertex of a visible face is also a vertex of its triangles.
+async function swShown(data,bodies,check){
+ const v=new DataView(data.buffer,data.byteOffset,data.byteLength),u=i=>v.getUint32(i,true),marker="uoTempFaceTessData_c";
+ let i=0,any=false,done=0;
+ for(;i<data.length-marker.length;i++)if(data[i]===117&&[...marker].every((c,j)=>data[i+j]===c.charCodeAt(0)))break;
+ const cells=swCells(.02),hits=bodies.map(b=>new Uint8Array(b.length));
+ bodies.forEach((points,b)=>points.forEach((p,k)=>cells.add(p,[hits[b],k])));
+ for(i+=marker.length;i+56<=data.length;i++){
+  if(data[i+8]!==4||u(i+8)!==4||u(i+12)!==8||u(i+16)!==2)continue;
+  const count=u(i),n=u(i+4),p=i+24+4*n,verts=count+2*n;
+  if(!count||!n||n>count||u(i+20)!==n||p+32+24*verts>data.length)continue;
+  if(![p,p+16+12*verts].every(a=>u(a)===12&&u(a+4)===100&&u(a+8)===2&&u(a+12)===verts))continue;
+  any=true;
+  for(let a=p+16,end=a+12*verts;a<end;a+=12)
+   cells.each(v.getFloat32(a,true)*1000,v.getFloat32(a+4,true)*1000,v.getFloat32(a+8,true)*1000,m=>{m[0][m[1]]=1});
+  i=p+32+24*verts-1;
+  if((done+=verts)>200000){done=0;check();await new Promise(r=>setTimeout(r))}
+ }
+ if(!any)throw Error("SW: malla");
+ return hits.map(h=>h.reduce((a,x)=>a+x,0)/h.length)
+}
+async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=false,boundary=false,cache=null,alone=false){
  const need=(ok,why)=>{if(!ok)throw Error("SW: "+why)};
  const src=new Uint8Array(buffer),dv=new DataView(buffer);
- async function inflate(bytes,kind,len){
-  need(len>0&&len<=64*1024*1024,"tamaño del cuerpo");
+ async function inflate(bytes,kind,len,most=64*1024*1024){
+  need(len>0&&len<=most,"tamaño del cuerpo");
   // Feed the in-memory slice directly. A Blob stream per compressed
   // Parasolid block forces thousands of asynchronous file reads in Chrome.
   const codec=new DecompressionStream(kind),reader=codec.readable.getReader();
@@ -7828,12 +8022,72 @@ async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=
   }
   const start=i+26+key.length,end=start+dv.getUint32(i+14,true);
   if(end>src.length)continue;
-  try{body=await inflate(src.subarray(start,end),"deflate-raw",dv.getUint32(i+18,true));break}catch{check()}
+  try{body=await inflate(src.subarray(start,end),"deflate-raw",dv.getUint32(i+18,true),key.endsWith("/DisplayLists")?268435456:undefined);break}catch{check()}
  }
  need(body&&body.length>48,"sin cuerpo local");
  return body
  }
  if(boundary==="configurations")return block(null);
+ if([false,true,"gaps","repair"].includes(boundary)&&!alone){
+  const read=mode=>recognizeSW(buffer,fileName,report,check,partition,mode,cache,true),mend=boundary==="gaps"||boundary==="repair";
+  let result,sound=null;
+  try{result=await read(boundary)}
+  catch(error){
+   // The torn edges can be in one of the other bodies.
+   if(boundary!=="gaps"||!/sin huecos que cerrar/.test(error.message))throw error;
+   sound=error;result=await read(true)
+  }
+  const same=()=>{if(sound)throw sound;return result};
+  // The final partition only keeps the bodies some operation touched. An
+  // imported body left as it came, and the loose surfaces, stay in
+  // LocalBodies. Add the ones the final mesh shows and nobody has read yet.
+  let missing=[];
+  try{
+   const {bodies}=cache?.get("bodies")||await recognizeSW(buffer,fileName,report,check,false,"bodies",cache);
+   cache?.set("bodies",{bodies});
+   // Like with like: a STEP leaves out the vertices of closed circles.
+   const base=await read("inspect");
+   const own=(base.bodies?base.bodies.filter(b=>b.solid).flatMap(b=>b.points):base.points).concat(result.verification?.vertices||[]);
+   const known=swCells(.001);for(const p of own)known.add(p,1);
+   // A body that was machined later shares nearly all its vertices.
+   const share=(points,cells)=>points.filter(p=>{let hit=false;cells.each(...p,()=>{hit=true});return hit}).length/points.length;
+   const open=bodies.filter(({info})=>info.points.length>1&&share(info.points,known)<.9);
+   if(open.length){
+    const seen=await swShown(await block("Contents/DisplayLists"),open.map(b=>b.info.points),check);
+    for(const [i,b] of open.entries()){
+     // The same body stored twice is one body.
+     if(seen[i]<.99||share(b.info.points,known)>=.9)continue;
+     missing.push(b);for(const p of b.info.points)known.add(p,1)
+    }
+   }
+  }catch{check();return same()}
+  if(!missing.length)return same();
+  // An editable tree describes one body. Read them all as they are.
+  need(boundary,"varios cuerpos");
+  missing.sort((a,b)=>b.info.solid-a.info.solid);
+  const more=[];let sheets=0,lost=0;
+  for(const {ps,info} of missing){
+   check();report("Leyendo topología Parasolid…");
+   // A solid that cannot be read stops everything: the part would be incomplete.
+   if(info.solid){
+    let part;
+    try{part=swBoundary(ps,need,fileName);need(!part.micro||mend,"microcontornos en otro cuerpo")}
+    catch(error){if(!mend)throw error;check();part=swBoundary(ps,need,fileName,false,"gaps")}
+    more.push(part);continue
+   }
+   try{
+    const part=swBoundary(ps,need,fileName,false,"sheet");
+    part.step=part.step.replace("PRODUCT('1','Solid'","PRODUCT('1','Superficie "+(sheets+1)+" (SLDPRT)'");
+    more.push(part);sheets++
+   }catch{check();lost++}
+  }
+  if(!more.length){if(lost&&!sound)Object.assign(result.verification,{lost});return same()}
+  const list=[result,...swPairRings(more)],whole=swMerge(list),V=whole.verification;
+  for(const k of ["gaps","slivers","repaired"])V[k]=list.reduce((s,r)=>s+(r.verification[k]||0),0);
+  if(boundary==="gaps"&&!V.gaps)return same();
+  if(sheets||lost)Object.assign(V,{sheets,lost,solids:V.parts.filter(p=>!p.sheet).length});
+  return {...whole,micro:result.micro}
+ }
  if(boundary==="tree"||boundary?.tree!==undefined){
   const id=boundary==="tree"?0:boundary.tree;
   need(Number.isInteger(id)&&id>=0&&id<1e9,"configuración inválida");
@@ -7863,7 +8117,21 @@ async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=
    }catch{check();return false}
   };
   cfg=0;
-  if(!await opens(0)){
+  // With several bodies, the one in use is the one the file itself declares.
+  let shown=null;
+  try{
+   const all=await block("partitions");
+   if(all.length>1){
+    const active=swActiveConfiguration(await block("Contents/CMgrHdr2"));
+    if(all.includes(active))try{
+     // Prove that a body can be read there before choosing it.
+     await recognizeSW(buffer,fileName,report,check,true,"inspect",new Map([["configuration",active]]),true);
+     shown=active
+    }catch{check();shown=-1}
+   }
+  }catch{check()}
+  if(shown!==null)cfg=shown;
+  else if(!await opens(0)){
    const ids=[];
    for(const id of await block("partitions"))if(id&&await opens(id))ids.push(id);
    if(ids.length===1)cfg=ids[0];
@@ -7878,7 +8146,7 @@ async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=
  need(cfg>=0,"varias configuraciones sin una principal");
  const history="Contents/Config-"+cfg+"-ResolvedFeatures";
  const key=partition?"Contents/Config-"+cfg+"-Partition":"Config-"+cfg+"-FeatureBodies/LocalBodies";
- let ps=cache?.get(key);
+ let ps=boundary==="bodies"?null:cache?.get(key);
  if(!ps){
   const kept=cache?.get("raw:"+key);cache?.delete("raw:"+key);
   const body=kept||await block(key),meta=new DataView(body.buffer,body.byteOffset,body.byteLength);
@@ -7946,6 +8214,7 @@ async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=
     bodies.push(extra);list.push(swBoundary(extra,need,fileName,true))
    }
    if(boundary==="inspect")return {bodies:list};
+   if(boundary==="bodies")return {bodies:bodies.map((ps,i)=>({ps,info:list[i]}))};
    // Loose surfaces travel in the same record. Only a body that encloses a
    // region of material is a solid. Never choose by position or size.
    const solids=bodies.filter((_,i)=>list[i].solid);
@@ -7979,6 +8248,7 @@ async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=
    }
    ps=solids[0]
   }
+  if(boundary==="bodies")return {bodies:[{ps,info:swBoundary(ps,need,fileName,true)}]};
   cache?.set(key,ps)
  }
  if(boundary==="emptyPartition")return partition&&swEmptyPartition(ps);
@@ -8304,7 +8574,7 @@ async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=
 }
 
 
-const swCmdBase64="QHB5dGhvbiAtSSAtQiAteCAiJX5mMCIgfHwgcGF1c2UgJiBleGl0IC9iDQoiIiJQdWVudGUgbG9jYWwgb3BjaW9uYWwgcGFyYSBNRVNIaUNBRC4gUHl0aG9uIDMuMTArIHkgU29saWRXb3JrcyBlbiBXaW5kb3dzLiIiIg0KaW1wb3J0IG9zDQppbXBvcnQgY3R5cGVzDQppbXBvcnQgc3lzDQppbXBvcnQgc2VjcmV0cw0KaW1wb3J0IHNodXRpbA0KaW1wb3J0IHN1YnByb2Nlc3MNCmltcG9ydCB0ZW1wZmlsZQ0KaW1wb3J0IHRocmVhZGluZw0KZnJvbSBodHRwLnNlcnZlciBpbXBvcnQgQmFzZUhUVFBSZXF1ZXN0SGFuZGxlciwgVGhyZWFkaW5nSFRUUFNlcnZlcg0KZnJvbSBwYXRobGliIGltcG9ydCBQYXRoDQoNClJPT1QgPSBQYXRoKF9fZmlsZV9fKS5yZXNvbHZlKCkucGFyZW50DQpBRERSRVNTID0gKCIxMjcuMC4wLjEiLCA0NzgzMSkNCk9SSUdJTlMgPSB7Im51bGwiLCAiaHR0cHM6Ly9tZXNoaWNhZC5naXRodWIuaW8ifQ0KVE9LRU4gPSBzZWNyZXRzLnRva2VuX2hleCgxNikNCkxJTUlUID0gNTEyICogMTAyNCoqMg0KcXVldWUgPSB0aHJlYWRpbmcuQm91bmRlZFNlbWFwaG9yZSg0KQ0KY29udmVyc2lvbiA9IHRocmVhZGluZy5Mb2NrKCkNCnN0b3BwaW5nID0gdGhyZWFkaW5nLkV2ZW50KCkNCmhpZGRlbiA9IHN1YnByb2Nlc3MuQ1JFQVRFX05PX1dJTkRPVw0KDQoNCmNsYXNzIEJyaWRnZShCYXNlSFRUUFJlcXVlc3RIYW5kbGVyKToNCiAgICBkZWYgc2V0dXAoc2VsZik6DQogICAgICAgIHN1cGVyKCkuc2V0dXAoKQ0KICAgICAgICBzZWxmLmNvbm5lY3Rpb24uc2V0dGltZW91dCg2MCkNCg0KICAgIGRlZiBhbGxvd2VkKHNlbGYpOg0KICAgICAgICBvcmlnaW4gPSBzZWxmLmhlYWRlcnMuZ2V0KCJPcmlnaW4iKQ0KICAgICAgICBpZiAoc2VsZi5oZWFkZXJzLmdldCgiSG9zdCIpICE9ICIxMjcuMC4wLjE6NDc4MzEiIG9yIG9yaWdpbiBub3QgaW4gT1JJR0lOUw0KICAgICAgICAgICAgICAgIG9yIHNlbGYucGF0aCBub3QgaW4gKCIvdjEvc3RhdHVzIiwgIi92MS9zdGVwIiwgIi92MS9zdG9wIikpOg0KICAgICAgICAgICAgc2VsZi5zZW5kX2Vycm9yKDQwMykNCiAgICAgICAgICAgIHJldHVybiBGYWxzZQ0KICAgICAgICByZXR1cm4gVHJ1ZQ0KDQogICAgZGVmIHJlcGx5KHNlbGYsIHN0YXR1cywgZGF0YT1iIiIpOg0KICAgICAgICBzZWxmLnNlbmRfcmVzcG9uc2Uoc3RhdHVzKQ0KICAgICAgICBzZWxmLnNlbmRfaGVhZGVyKCJBY2Nlc3MtQ29udHJvbC1BbGxvdy1PcmlnaW4iLCBzZWxmLmhlYWRlcnNbIk9yaWdpbiJdKQ0KICAgICAgICBzZWxmLnNlbmRfaGVhZGVyKCJBY2Nlc3MtQ29udHJvbC1BbGxvdy1NZXRob2RzIiwgIlBPU1QsIE9QVElPTlMiKQ0KICAgICAgICBzZWxmLnNlbmRfaGVhZGVyKCJBY2Nlc3MtQ29udHJvbC1BbGxvdy1IZWFkZXJzIiwgIkNvbnRlbnQtVHlwZSwgWC1NRVNIaUNBRCIpDQogICAgICAgIHNlbGYuc2VuZF9oZWFkZXIoIkFjY2Vzcy1Db250cm9sLUFsbG93LVByaXZhdGUtTmV0d29yayIsICJ0cnVlIikNCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQ2FjaGUtQ29udHJvbCIsICJuby1zdG9yZSIpDQogICAgICAgIHNlbGYuc2VuZF9oZWFkZXIoIkNvbnRlbnQtVHlwZSIsICJhcHBsaWNhdGlvbi9vY3RldC1zdHJlYW0iKQ0KICAgICAgICBzZWxmLnNlbmRfaGVhZGVyKCJDb250ZW50LUxlbmd0aCIsIHN0cihkYXRhLnN0YXQoKS5zdF9zaXplIGlmIGlzaW5zdGFuY2UoZGF0YSwgUGF0aCkgZWxzZSBsZW4oZGF0YSkpKQ0KICAgICAgICBzZWxmLmVuZF9oZWFkZXJzKCkNCiAgICAgICAgaWYgaXNpbnN0YW5jZShkYXRhLCBQYXRoKToNCiAgICAgICAgICAgIHdpdGggZGF0YS5vcGVuKCJyYiIpIGFzIHNvdXJjZToNCiAgICAgICAgICAgICAgICBzaHV0aWwuY29weWZpbGVvYmooc291cmNlLCBzZWxmLndmaWxlKQ0KICAgICAgICBlbHNlOg0KICAgICAgICAgICAgc2VsZi53ZmlsZS53cml0ZShkYXRhKQ0KDQogICAgZGVmIGRvX09QVElPTlMoc2VsZik6DQogICAgICAgIGlmIHNlbGYuYWxsb3dlZCgpOg0KICAgICAgICAgICAgc2VsZi5yZXBseSgyMDQpDQoNCiAgICBkZWYgZG9fUE9TVChzZWxmKToNCiAgICAgICAgaWYgbm90IHNlbGYuYWxsb3dlZCgpOg0KICAgICAgICAgICAgcmV0dXJuDQogICAgICAgIGlmIG5vdCBzZWNyZXRzLmNvbXBhcmVfZGlnZXN0KHNlbGYuaGVhZGVycy5nZXQoIlgtTUVTSGlDQUQiLCAiIikuZW5jb2RlKCksIFRPS0VOLmVuY29kZSgpKToNCiAgICAgICAgICAgIHJldHVybiBzZWxmLnJlcGx5KDQwMSkNCiAgICAgICAgaWYgc2VsZi5wYXRoID09ICIvdjEvc3RvcCI6DQogICAgICAgICAgICBzdG9wcGluZy5zZXQoKQ0KICAgICAgICAgICAgcmV0dXJuIHNlbGYucmVwbHkoMjAyLCBiIk1FU0hpQ0FELVNXLVNUT1BQSU5HIikNCiAgICAgICAgaWYgc3RvcHBpbmcuaXNfc2V0KCk6DQogICAgICAgICAgICByZXR1cm4gc2VsZi5yZXBseSg1MDMpDQogICAgICAgIGlmIHNlbGYucGF0aCA9PSAiL3YxL3N0YXR1cyI6DQogICAgICAgICAgICByZXR1cm4gc2VsZi5yZXBseSgyMDAsIGIiTUVTSGlDQUQtU1ctMSIpDQogICAgICAgIHRyeToNCiAgICAgICAgICAgIHNpemUgPSBpbnQoc2VsZi5oZWFkZXJzLmdldCgiQ29udGVudC1MZW5ndGgiLCAiMCIpKQ0KICAgICAgICBleGNlcHQgVmFsdWVFcnJvcjoNCiAgICAgICAgICAgIHJldHVybiBzZWxmLnJlcGx5KDQwMCkNCiAgICAgICAgaWYgbm90IDE2IDw9IHNpemUgPD0gTElNSVQ6DQogICAgICAgICAgICByZXR1cm4gc2VsZi5yZXBseSg0MTMpDQogICAgICAgIGlmIG5vdCBxdWV1ZS5hY3F1aXJlKEZhbHNlKToNCiAgICAgICAgICAgIHJldHVybiBzZWxmLnJlcGx5KDQyOSkNCiAgICAgICAgdHJ5Og0KICAgICAgICAgICAgd2l0aCB0ZW1wZmlsZS5UZW1wb3JhcnlEaXJlY3RvcnkoZGlyPXNlbGYuc2VydmVyLndvcmspIGFzIGZvbGRlcjoNCiAgICAgICAgICAgICAgICBwYXJ0ID0gUGF0aChmb2xkZXIpIC8gKHNlY3JldHMudG9rZW5faGV4KDEyKSArICIuU0xEUFJUIikNCiAgICAgICAgICAgICAgICBzdGVwID0gcGFydC53aXRoX3N1ZmZpeCgiLnN0ZXAiKQ0KICAgICAgICAgICAgICAgICMgVGhlIGZpcnN0IGZvdXIgYnl0ZXMgdmFyeSBwZXIgZG9jdW1lbnQuIENoZWNrIHRoZSBjb250YWluZXINCiAgICAgICAgICAgICAgICAjIHZlcnNpb24gYW5kIGNvbXByZXNzZWQgcmVjb3JkIGluc3RlYWQgb2YgYSBzYW1wbGUncyBwcmVmaXguDQogICAgICAgICAgICAgICAgc2lnbmF0dXJlID0gc2VsZi5yZmlsZS5yZWFkKG1pbihzaXplLCA2NCkpDQogICAgICAgICAgICAgICAgbW9kZXJuID0gKHNpZ25hdHVyZVs0OjhdID09IGJ5dGVzLmZyb21oZXgoIjAwMDAwMDA0IikNCiAgICAgICAgICAgICAgICAgICAgICAgICAgYW5kIGJ5dGVzLmZyb21oZXgoIjE0MDAwNjAwMDgwMCIpIGluIHNpZ25hdHVyZVs4Ol0pDQogICAgICAgICAgICAgICAgaWYgbm90IG1vZGVybiBhbmQgbm90IHNpZ25hdHVyZS5zdGFydHN3aXRoKGJ5dGVzLmZyb21oZXgoImQwY2YxMWUwYTFiMTFhZTEiKSk6DQogICAgICAgICAgICAgICAgICAgIHJldHVybiBzZWxmLnJlcGx5KDQxNSkNCiAgICAgICAgICAgICAgICB3aXRoIHBhcnQub3Blbigid2IiKSBhcyBvdXQ6DQogICAgICAgICAgICAgICAgICAgIG91dC53cml0ZShzaWduYXR1cmUpDQogICAgICAgICAgICAgICAgICAgIGxlZnQgPSBzaXplIC0gbGVuKHNpZ25hdHVyZSkNCiAgICAgICAgICAgICAgICAgICAgd2hpbGUgbGVmdDoNCiAgICAgICAgICAgICAgICAgICAgICAgIGJsb2NrID0gc2VsZi5yZmlsZS5yZWFkKG1pbihsZWZ0LCAxMDQ4NTc2KSkNCiAgICAgICAgICAgICAgICAgICAgICAgIGlmIG5vdCBibG9jazoNCiAgICAgICAgICAgICAgICAgICAgICAgICAgICByZXR1cm4NCiAgICAgICAgICAgICAgICAgICAgICAgIG91dC53cml0ZShibG9jaykNCiAgICAgICAgICAgICAgICAgICAgICAgIGxlZnQgLT0gbGVuKGJsb2NrKQ0KICAgICAgICAgICAgICAgIHdpdGggY29udmVyc2lvbjoNCiAgICAgICAgICAgICAgICAgICAgcmVzdWx0ID0gc3VicHJvY2Vzcy5ydW4oDQogICAgICAgICAgICAgICAgICAgICAgICBbc2VsZi5zZXJ2ZXIuc2hlbGwsICItTm9Qcm9maWxlIiwgIi1Ob25JbnRlcmFjdGl2ZSIsICItU1RBIiwgIi1Db21tYW5kIiwNCiAgICAgICAgICAgICAgICAgICAgICAgICAiJEVycm9yQWN0aW9uUHJlZmVyZW5jZT0nU3RvcCc7ICINCiAgICAgICAgICAgICAgICAgICAgICAgICAiW3ZvaWRdW1JlZmxlY3Rpb24uQXNzZW1ibHldOjpMb2FkRnJvbSgkZW52Ok1FU0hfRExMKTsgIg0KICAgICAgICAgICAgICAgICAgICAgICAgICJleGl0IChbQ29udmVydFBhcnRdOjpSdW4oW3N0cmluZ1tdXUAoJGVudjpNRVNIX1BBUlQsJGVudjpNRVNIX1NURVApKSkiXSwNCiAgICAgICAgICAgICAgICAgICAgICAgIGNyZWF0aW9uZmxhZ3M9aGlkZGVuLA0KICAgICAgICAgICAgICAgICAgICAgICAgZW52PWRpY3Qob3MuZW52aXJvbiwgTUVTSF9ETEw9c3RyKHNlbGYuc2VydmVyLmNvbnZlcnRlciksDQogICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICBNRVNIX1BBUlQ9c3RyKHBhcnQpLCBNRVNIX1NURVA9c3RyKHN0ZXApKSkNCiAgICAgICAgICAgICAgICBpZiByZXN1bHQucmV0dXJuY29kZSBvciBub3Qgc3RlcC5leGlzdHMoKToNCiAgICAgICAgICAgICAgICAgICAgcmV0dXJuIHNlbGYucmVwbHkoNDIyKQ0KICAgICAgICAgICAgICAgIHdpdGggc3RlcC5vcGVuKCJyYiIpIGFzIHN0cmVhbToNCiAgICAgICAgICAgICAgICAgICAgaWYgbm90IHN0cmVhbS5yZWFkKDgwKS5sc3RyaXAoKS5zdGFydHN3aXRoKGIiSVNPLTEwMzAzLTIxOyIpOg0KICAgICAgICAgICAgICAgICAgICAgICAgcmV0dXJuIHNlbGYucmVwbHkoNDIyKQ0KICAgICAgICAgICAgICAgIHNlbGYucmVwbHkoMjAwLCBzdGVwKQ0KICAgICAgICBmaW5hbGx5Og0KICAgICAgICAgICAgcXVldWUucmVsZWFzZSgpDQoNCg0KY2xhc3MgU2VydmVyKFRocmVhZGluZ0hUVFBTZXJ2ZXIpOg0KICAgIGRhZW1vbl90aHJlYWRzID0gRmFsc2UNCiAgICBhbGxvd19yZXVzZV9hZGRyZXNzID0gRmFsc2UNCg0KDQpkZWYgcGFuZWwoc2VydmVyLCBldmVudCk6DQogICAgaW1wb3J0IHRraW50ZXIgYXMgdGsNCiAgICBmcm9tIHRraW50ZXIgaW1wb3J0IHR0aw0KICAgIHdpbmRvdyA9IHRrLlRrKCkNCiAgICB3aW5kb3cudGl0bGUoIk1FU0hpQ0FEIMK3IFNvbGlkV29ya3MiKQ0KICAgIHdpbmRvdy5yZXNpemFibGUoRmFsc2UsIEZhbHNlKQ0KICAgIGZyYW1lID0gdHRrLkZyYW1lKHdpbmRvdywgcGFkZGluZz0xOCkNCiAgICBmcmFtZS5wYWNrKCkNCiAgICB0dGsuTGFiZWwoZnJhbWUsIHRleHQ9IkNsYXZlIHRlbXBvcmFsIHBhcmEgQ29uZmlndXJhY2nDs24g4oaSIFBsdWdpbnMiKS5wYWNrKGFuY2hvcj0idyIpDQogICAga2V5ID0gdHRrLkVudHJ5KGZyYW1lLCB3aWR0aD00NCkNCiAgICBrZXkuaW5zZXJ0KDAsIFRPS0VOKQ0KICAgIGtleS5jb25maWd1cmUoc3RhdGU9InJlYWRvbmx5IikNCiAgICBrZXkucGFjayhmaWxsPSJ4IiwgcGFkeT04KQ0KDQogICAgZGVmIGNvcHkoKToNCiAgICAgICAgd2luZG93LmNsaXBib2FyZF9jbGVhcigpDQogICAgICAgIHdpbmRvdy5jbGlwYm9hcmRfYXBwZW5kKFRPS0VOKQ0KICAgICAgICB3aW5kb3cud2l0aGRyYXcoKQ0KDQogICAgdHRrLkJ1dHRvbihmcmFtZSwgdGV4dD0iQ29waWFyIGNsYXZlIHkgdHJhYmFqYXIgZW4gc2VndW5kbyBwbGFubyIsIGNvbW1hbmQ9Y29weSkucGFjayhmaWxsPSJ4IikNCiAgICB0dGsuTGFiZWwoZnJhbWUsIHRleHQ9IkFsIGNlcnJhciBlc3RhIHZlbnRhbmEgZWwgY29uZWN0b3Igc2lndWUgYWN0aXZvLlxuQWJyZSBlbCBDTUQgb3RyYSB2ZXogcGFyYSB2b2x2ZXIgYSB2ZXJsby4iKS5wYWNrKHBhZHk9MTApDQogICAgdHRrLkJ1dHRvbihmcmFtZSwgdGV4dD0iRGV0ZW5lciBjb25lY3RvciIsIGNvbW1hbmQ9c3RvcHBpbmcuc2V0KS5wYWNrKGZpbGw9IngiKQ0KICAgIHdpbmRvdy5wcm90b2NvbCgiV01fREVMRVRFX1dJTkRPVyIsIHdpbmRvdy53aXRoZHJhdykNCiAgICB3b3JrZXIgPSB0aHJlYWRpbmcuVGhyZWFkKHRhcmdldD1zZXJ2ZXIuc2VydmVfZm9yZXZlciwgYXJncz0oMC4xNSwpKQ0KICAgIHdvcmtlci5zdGFydCgpDQoNCiAgICBkZWYgcG9sbCgpOg0KICAgICAgICBpZiBzdG9wcGluZy5pc19zZXQoKToNCiAgICAgICAgICAgIHdpbmRvdy5kZXN0cm95KCkNCiAgICAgICAgICAgIHJldHVybg0KICAgICAgICBpZiBjdHlwZXMud2luZGxsLmtlcm5lbDMyLldhaXRGb3JTaW5nbGVPYmplY3QoY3R5cGVzLmNfdm9pZF9wKGV2ZW50KSwgMCkgPT0gMDoNCiAgICAgICAgICAgIHdpbmRvdy5kZWljb25pZnkoKQ0KICAgICAgICAgICAgd2luZG93LmxpZnQoKQ0KICAgICAgICAgICAgd2luZG93LmZvY3VzX2ZvcmNlKCkNCiAgICAgICAgd2luZG93LmFmdGVyKDE1MCwgcG9sbCkNCg0KICAgIHRyeToNCiAgICAgICAgcG9sbCgpDQogICAgICAgIHdpbmRvdy5tYWlubG9vcCgpDQogICAgZmluYWxseToNCiAgICAgICAgc2VydmVyLnNodXRkb3duKCkNCiAgICAgICAgd29ya2VyLmpvaW4oKQ0KDQoNCmRlZiBtYWluKGV2ZW50KToNCiAgICBkbGwgPSBQYXRoKG9zLmVudmlyb24uZ2V0KCJNRVNIaUNBRF9TV19ETEwiLCByIkM6XFByb2dyYW0gRmlsZXNcU09MSURXT1JLUyBDb3JwXFNPTElEV09SS1NcU29saWRXb3Jrcy5JbnRlcm9wLnNsZHdvcmtzLmRsbCIpKQ0KICAgIGlmIG5vdCBkbGwuaXNfZmlsZSgpOg0KICAgICAgICByYWlzZSBSdW50aW1lRXJyb3IoIk5vIHNlIGVuY29udHJvIFNvbGlkV29ya3MuIEluZGljYSBsYSBydXRhIGRlIFNvbGlkV29ya3MuSW50ZXJvcC5zbGR3b3Jrcy5kbGwgZW4gTUVTSGlDQURfU1dfRExMLiIpDQogICAgY29tcGlsZXIgPSBQYXRoKG9zLmVudmlyb25bIldJTkRJUiJdKSAvICJNaWNyb3NvZnQuTkVUL0ZyYW1ld29yazY0L3Y0LjAuMzAzMTkvY3NjLmV4ZSINCiAgICB3aXRoIHRlbXBmaWxlLlRlbXBvcmFyeURpcmVjdG9yeShkaXI9Uk9PVCkgYXMgd29yaywgU2VydmVyKEFERFJFU1MsIEJyaWRnZSkgYXMgc2VydmVyOg0KICAgICAgICBzZXJ2ZXIud29yayA9IHdvcmsNCiAgICAgICAgc2VydmVyLnNoZWxsID0gUGF0aChvcy5lbnZpcm9uWyJXSU5ESVIiXSkgLyAiU3lzdGVtMzIvV2luZG93c1Bvd2VyU2hlbGwvdjEuMC9wb3dlcnNoZWxsLmV4ZSINCiAgICAgICAgc2VydmVyLmNvbnZlcnRlciA9IFBhdGgod29yaykgLyAiQ29udmVydC5kbGwiDQogICAgICAgIHNvdXJjZSA9IFBhdGgod29yaykgLyAiQ29udmVydC5jcyINCiAgICAgICAgc291cmNlLndyaXRlX3RleHQoQ09OVkVSVEVSX1NPVVJDRSwgZW5jb2Rpbmc9InV0ZjgiKQ0KICAgICAgICBzdWJwcm9jZXNzLnJ1bihbY29tcGlsZXIsICIvbm9sb2dvIiwgIi90YXJnZXQ6bGlicmFyeSIsICIvcGxhdGZvcm06eDY0IiwgIi9saW5rOiIgKyBzdHIoZGxsKSwNCiAgICAgICAgICAgICAgICAgICAgICAgICIvb3V0OiIgKyBzdHIoc2VydmVyLmNvbnZlcnRlciksIHNvdXJjZV0sDQogICAgICAgICAgICAgICAgICAgICAgIGNyZWF0aW9uZmxhZ3M9aGlkZGVuLCBlbnY9ZGljdChvcy5lbnZpcm9uLCBURU1QPXdvcmssIFRNUD13b3JrKSwgY2hlY2s9VHJ1ZSkNCiAgICAgICAgcGFuZWwoc2VydmVyLCBldmVudCkNCg0KDQpDT05WRVJURVJfU09VUkNFID0gJ3VzaW5nIFN5c3RlbTtcbnVzaW5nIFN5c3RlbS5JTztcbnVzaW5nIFN5c3RlbS5HbG9iYWxpemF0aW9uO1xudXNpbmcgU29saWRXb3Jrcy5JbnRlcm9wLnNsZHdvcmtzO1xuXG5wdWJsaWMgY2xhc3MgQ29udmVydFBhcnQge1xuICAgIFtTVEFUaHJlYWRdXG4gICAgcHVibGljIHN0YXRpYyBpbnQgUnVuKHN0cmluZ1tdIGZpbGVzKSB7XG4gICAgICAgIElTbGRXb3JrcyBzdyA9IG51bGw7XG4gICAgICAgIElNb2RlbERvYzIgZG9jID0gbnVsbDtcbiAgICAgICAgdHJ5IHtcbiAgICAgICAgICAgIHN3ID0gKElTbGRXb3JrcylBY3RpdmF0b3IuQ3JlYXRlSW5zdGFuY2UoVHlwZS5HZXRUeXBlRnJvbVByb2dJRCgiU2xkV29ya3MuQXBwbGljYXRpb24iLCB0cnVlKSk7XG4gICAgICAgICAgICBpbnQgZXJyb3JzID0gMCwgd2FybmluZ3MgPSAwO1xuICAgICAgICAgICAgLy8gU2lsZW50ICsgcmVhZC1vbmx5LiBUaGUgcGF0aCBpcyBhIHVuaXF1ZSBwcml2YXRlIGNvcHkuXG4gICAgICAgICAgICBkb2MgPSBzdy5PcGVuRG9jNihmaWxlc1swXSwgMSwgMywgIiIsIHJlZiBlcnJvcnMsIHJlZiB3YXJuaW5ncyk7XG4gICAgICAgICAgICBpZiAoZG9jID09IG51bGwgfHwgZXJyb3JzICE9IDApIHtcbiAgICAgICAgICAgICAgICBDb25zb2xlLkVycm9yLldyaXRlTGluZSgiT3BlbkRvYzYgIiArIGVycm9ycyk7XG4gICAgICAgICAgICAgICAgcmV0dXJuIDI7XG4gICAgICAgICAgICB9XG4gICAgICAgICAgICBpZiAoZmlsZXMuTGVuZ3RoID4gMiAmJiBmaWxlc1syXSA9PSAibWVhc3VyZSIpIHtcbiAgICAgICAgICAgICAgICBJUGFydERvYyBwYXJ0ID0gKElQYXJ0RG9jKWRvYztcbiAgICAgICAgICAgICAgICB2YXIgc29saWRzID0gcGFydC5HZXRCb2RpZXMyKDAsIGZhbHNlKSBhcyBvYmplY3RbXSA/PyBuZXcgb2JqZWN0WzBdO1xuICAgICAgICAgICAgICAgIHZhciBzaGVldHMgPSBwYXJ0LkdldEJvZGllczIoMSwgZmFsc2UpIGFzIG9iamVjdFtdID8/IG5ldyBvYmplY3RbMF07XG4gICAgICAgICAgICAgICAgaW50IGZhY2VzID0gMCwgb3BlbkZhY2VzID0gMDtcbiAgICAgICAgICAgICAgICBkb3VibGUgdm9sdW1lID0gMCwgYXJlYSA9IDA7XG4gICAgICAgICAgICAgICAgZm9yZWFjaCAoSUJvZHkyIGJvZHkgaW4gc29saWRzKSB7XG4gICAgICAgICAgICAgICAgICAgIGZhY2VzICs9IGJvZHkuR2V0RmFjZUNvdW50KCk7XG4gICAgICAgICAgICAgICAgICAgIGRvdWJsZVtdIHByb3BzID0gKGRvdWJsZVtdKWJvZHkuR2V0TWFzc1Byb3BlcnRpZXMoMS4wKTtcbiAgICAgICAgICAgICAgICAgICAgdm9sdW1lICs9IHByb3BzWzNdICogMWU5O1xuICAgICAgICAgICAgICAgICAgICBhcmVhICs9IHByb3BzWzRdICogMWU2O1xuICAgICAgICAgICAgICAgIH1cbiAgICAgICAgICAgICAgICBmb3JlYWNoIChJQm9keTIgYm9keSBpbiBzaGVldHMpIG9wZW5GYWNlcyArPSBib2R5LkdldEZhY2VDb3VudCgpO1xuICAgICAgICAgICAgICAgIENvbnNvbGUuV3JpdGVMaW5lKFN0cmluZy5Gb3JtYXQoQ3VsdHVyZUluZm8uSW52YXJpYW50Q3VsdHVyZSxcbiAgICAgICAgICAgICAgICAgICAgInswfSx7MX0sezJ9LHszfSx7NDpSfSx7NTpSfSIsIHNvbGlkcy5MZW5ndGgsIHNoZWV0cy5MZW5ndGgsIGZhY2VzLCBvcGVuRmFjZXMsIHZvbHVtZSwgYXJlYSkpO1xuICAgICAgICAgICAgICAgIHJldHVybiAwO1xuICAgICAgICAgICAgfVxuICAgICAgICAgICAgYm9vbCBzYXZlZDtcbiAgICAgICAgICAgIGNvbnN0IGludCBzdGVwQVAgPSA3NTtcbiAgICAgICAgICAgIGludCBvcmlnaW5hbCA9IHN3LkdldFVzZXJQcmVmZXJlbmNlSW50ZWdlclZhbHVlKHN0ZXBBUCk7XG4gICAgICAgICAgICBib29sIGNoYW5nZWQgPSBmYWxzZTtcbiAgICAgICAgICAgIHRyeSB7XG4gICAgICAgICAgICAgICAgLy8gU1cgMjAyMyBleHBvcnRzIGZhY2UgY29sb3VycyB3aXRoIEFQMjE0LiBSZXN0b3JlIHRoZSBwcmV2aW91c1xuICAgICAgICAgICAgICAgIC8vIGNob2ljZSBpbW1lZGlhdGVseSBhZnRlciBTYXZlQXMsIGV2ZW4gb24gYSBmYWlsZWQgZXhwb3J0LlxuICAgICAgICAgICAgICAgIGlmIChvcmlnaW5hbCA9PSAyMDMpXG4gICAgICAgICAgICAgICAgICAgIGNoYW5nZWQgPSBzdy5TZXRVc2VyUHJlZmVyZW5jZUludGVnZXJWYWx1ZShzdGVwQVAsIDIxNCk7XG4gICAgICAgICAgICAgICAgc2F2ZWQgPSBkb2MuRXh0ZW5zaW9uLlNhdmVBcyhmaWxlc1sxXSwgMCwgMywgbnVsbCwgcmVmIGVycm9ycywgcmVmIHdhcm5pbmdzKTtcbiAgICAgICAgICAgIH0gZmluYWxseSB7XG4gICAgICAgICAgICAgICAgaWYgKGNoYW5nZWQgJiYgc3cuR2V0VXNlclByZWZlcmVuY2VJbnRlZ2VyVmFsdWUoc3RlcEFQKSA9PSAyMTQgJiZcbiAgICAgICAgICAgICAgICAgICAgIXN3LlNldFVzZXJQcmVmZXJlbmNlSW50ZWdlclZhbHVlKHN0ZXBBUCwgb3JpZ2luYWwpKVxuICAgICAgICAgICAgICAgICAgICBDb25zb2xlLkVycm9yLldyaXRlTGluZSgiUmV2aXNhIGxhIHByZWZlcmVuY2lhIFNURVAgZGUgU29saWRXb3Jrcy4iKTtcbiAgICAgICAgICAgIH1cbiAgICAgICAgICAgIGlmICghc2F2ZWQgfHwgZXJyb3JzICE9IDAgfHwgIUZpbGUuRXhpc3RzKGZpbGVzWzFdKSkge1xuICAgICAgICAgICAgICAgIENvbnNvbGUuRXJyb3IuV3JpdGVMaW5lKCJTYXZlQXMgIiArIGVycm9ycyk7XG4gICAgICAgICAgICAgICAgcmV0dXJuIDM7XG4gICAgICAgICAgICB9XG4gICAgICAgICAgICByZXR1cm4gMDtcbiAgICAgICAgfSBjYXRjaCAoRXhjZXB0aW9uIGUpIHtcbiAgICAgICAgICAgIENvbnNvbGUuRXJyb3IuV3JpdGVMaW5lKGUuTWVzc2FnZSk7XG4gICAgICAgICAgICByZXR1cm4gMTtcbiAgICAgICAgfSBmaW5hbGx5IHtcbiAgICAgICAgICAgIGlmIChkb2MgIT0gbnVsbCkgc3cuQ2xvc2VEb2MoZG9jLkdldFRpdGxlKCkpO1xuICAgICAgICB9XG4gICAgfVxufVxuJw0KDQppZiBfX25hbWVfXyA9PSAiX19tYWluX18iOg0KICAgIGlmIHN5cy5hcmd2WzE6XSAhPSBbIi0tcGFuZWwiXToNCiAgICAgICAgYXJncyA9IFtzeXMuZXhlY3V0YWJsZSwgIi1JIiwgIi1CIl0NCiAgICAgICAgaWYgUGF0aChfX2ZpbGVfXykuc3VmZml4Lmxvd2VyKCkgPT0gIi5jbWQiOg0KICAgICAgICAgICAgYXJncy5hcHBlbmQoIi14IikNCiAgICAgICAgc3VicHJvY2Vzcy5Qb3BlbihhcmdzICsgW3N0cihQYXRoKF9fZmlsZV9fKS5yZXNvbHZlKCkpLCAiLS1wYW5lbCJdLA0KICAgICAgICAgICAgICAgICAgICAgICAgIGNyZWF0aW9uZmxhZ3M9aGlkZGVuLCBzdGRpbj1zdWJwcm9jZXNzLkRFVk5VTEwsDQogICAgICAgICAgICAgICAgICAgICAgICAgc3Rkb3V0PXN1YnByb2Nlc3MuREVWTlVMTCwgc3RkZXJyPXN1YnByb2Nlc3MuREVWTlVMTCkNCiAgICAgICAgc3lzLmV4aXQoMCkNCiAgICBrZXJuZWwgPSBjdHlwZXMud2luZGxsLmtlcm5lbDMyDQogICAga2VybmVsLkNyZWF0ZUV2ZW50Vy5yZXN0eXBlID0gY3R5cGVzLmNfdm9pZF9wDQogICAgZXZlbnQgPSBrZXJuZWwuQ3JlYXRlRXZlbnRXKE5vbmUsIEZhbHNlLCBGYWxzZSwgciJMb2NhbFxNRVNIaUNBRC5Tb2xpZFdvcmtzLjQ3ODMxIikNCiAgICBleGlzdHMgPSBrZXJuZWwuR2V0TGFzdEVycm9yKCkgPT0gMTgzDQogICAgdHJ5Og0KICAgICAgICBpZiBub3QgZXZlbnQ6DQogICAgICAgICAgICByYWlzZSBjdHlwZXMuV2luRXJyb3IoKQ0KICAgICAgICBpZiBleGlzdHM6DQogICAgICAgICAgICBrZXJuZWwuU2V0RXZlbnQoY3R5cGVzLmNfdm9pZF9wKGV2ZW50KSkNCiAgICAgICAgZWxzZToNCiAgICAgICAgICAgIG1haW4oZXZlbnQpDQogICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBlcnJvcjoNCiAgICAgICAgbWVzc2FnZSA9IHN0cihlcnJvcikNCiAgICAgICAgaWYgZ2V0YXR0cihlcnJvciwgIndpbmVycm9yIiwgTm9uZSkgaW4gKDEwMDQ4LCAxMDAxMyk6DQogICAgICAgICAgICBtZXNzYWdlID0gIkVsIHB1ZXJ0byA0NzgzMSBlc3TDoSBvY3VwYWRvLiBDaWVycmEgZWwgY29uZWN0b3IgYW50ZXJpb3IgYW50ZXMgZGUgaW5pY2lhciBlc3RlLiINCiAgICAgICAgY3R5cGVzLndpbmRsbC51c2VyMzIuTWVzc2FnZUJveFcoTm9uZSwgbWVzc2FnZSwgIk1FU0hpQ0FEIMK3IFNvbGlkV29ya3MiLCAxNikNCiAgICBmaW5hbGx5Og0KICAgICAgICBpZiBldmVudDoNCiAgICAgICAgICAgIGtlcm5lbC5DbG9zZUhhbmRsZShjdHlwZXMuY192b2lkX3AoZXZlbnQpKQ0K";
+const swCmdBase64="QHB5dGhvbiAtSSAtQiAteCAiJX5mMCIgfHwgcGF1c2UgJiBleGl0IC9iDQoiIiJQdWVudGUgbG9jYWwgb3BjaW9uYWwgcGFyYSBNRVNIaUNBRC4gUHl0aG9uIDMuMTArIHkgU29saWRXb3JrcyBlbiBXaW5kb3dzLiIiIg0KaW1wb3J0IG9zDQppbXBvcnQgY3R5cGVzDQppbXBvcnQgc3lzDQppbXBvcnQgc2VjcmV0cw0KaW1wb3J0IHNodXRpbA0KaW1wb3J0IHN1YnByb2Nlc3MNCmltcG9ydCB0ZW1wZmlsZQ0KZnJvbSBjb250ZXh0bGliIGltcG9ydCBjb250ZXh0bWFuYWdlcg0KaW1wb3J0IHRocmVhZGluZw0KZnJvbSBodHRwLnNlcnZlciBpbXBvcnQgQmFzZUhUVFBSZXF1ZXN0SGFuZGxlciwgVGhyZWFkaW5nSFRUUFNlcnZlcg0KZnJvbSBwYXRobGliIGltcG9ydCBQYXRoDQoNClJPT1QgPSBQYXRoKF9fZmlsZV9fKS5yZXNvbHZlKCkucGFyZW50DQpBRERSRVNTID0gKCIxMjcuMC4wLjEiLCA0NzgzMSkNCk9SSUdJTlMgPSB7Im51bGwiLCAiaHR0cHM6Ly9tZXNoaWNhZC5naXRodWIuaW8ifQ0KVE9LRU4gPSBzZWNyZXRzLnRva2VuX2hleCgxNikNCkxJTUlUID0gNTEyICogMTAyNCoqMg0KcXVldWUgPSB0aHJlYWRpbmcuQm91bmRlZFNlbWFwaG9yZSg0KQ0KY29udmVyc2lvbiA9IHRocmVhZGluZy5Mb2NrKCkNCnN0b3BwaW5nID0gdGhyZWFkaW5nLkV2ZW50KCkNCmhpZGRlbiA9IHN1YnByb2Nlc3MuQ1JFQVRFX05PX1dJTkRPVw0KDQoNCkBjb250ZXh0bWFuYWdlcg0KZGVmIHdvcmtzcGFjZSgpOg0KICAgIHdvcmsgPSBQYXRoKG9zLmVudmlyb25bIkxPQ0FMQVBQREFUQSJdKSAvICJNRVNIaUNBRCIgLyAiU29saWRXb3JrcyIgLyAid29yay12MSINCiAgICAjIE9ubHkgdGhlIHNlcnZlciBob2xkaW5nIHRoZSBsb2NhbCBwb3J0IG1heSByZWNsYWltIGFuIGludGVycnVwdGVkIHNlc3Npb24uDQogICAgaWYgd29yay5leGlzdHMoKToNCiAgICAgICAgc2h1dGlsLnJtdHJlZSh3b3JrKQ0KICAgIHdvcmsubWtkaXIocGFyZW50cz1UcnVlKQ0KICAgIHRyeToNCiAgICAgICAgeWllbGQgc3RyKHdvcmspDQogICAgZmluYWxseToNCiAgICAgICAgc2h1dGlsLnJtdHJlZSh3b3JrLCBpZ25vcmVfZXJyb3JzPVRydWUpDQoNCg0KY2xhc3MgQnJpZGdlKEJhc2VIVFRQUmVxdWVzdEhhbmRsZXIpOg0KICAgIGRlZiBzZXR1cChzZWxmKToNCiAgICAgICAgc3VwZXIoKS5zZXR1cCgpDQogICAgICAgIHNlbGYuY29ubmVjdGlvbi5zZXR0aW1lb3V0KDYwKQ0KDQogICAgZGVmIGFsbG93ZWQoc2VsZik6DQogICAgICAgIG9yaWdpbiA9IHNlbGYuaGVhZGVycy5nZXQoIk9yaWdpbiIpDQogICAgICAgIGlmIChzZWxmLmhlYWRlcnMuZ2V0KCJIb3N0IikgIT0gIjEyNy4wLjAuMTo0NzgzMSIgb3Igb3JpZ2luIG5vdCBpbiBPUklHSU5TDQogICAgICAgICAgICAgICAgb3Igc2VsZi5wYXRoIG5vdCBpbiAoIi92MS9zdGF0dXMiLCAiL3YxL3N0ZXAiLCAiL3YxL3N0b3AiKSk6DQogICAgICAgICAgICBzZWxmLnNlbmRfZXJyb3IoNDAzKQ0KICAgICAgICAgICAgcmV0dXJuIEZhbHNlDQogICAgICAgIHJldHVybiBUcnVlDQoNCiAgICBkZWYgcmVwbHkoc2VsZiwgc3RhdHVzLCBkYXRhPWIiIik6DQogICAgICAgIHNlbGYuc2VuZF9yZXNwb25zZShzdGF0dXMpDQogICAgICAgIHNlbGYuc2VuZF9oZWFkZXIoIkFjY2Vzcy1Db250cm9sLUFsbG93LU9yaWdpbiIsIHNlbGYuaGVhZGVyc1siT3JpZ2luIl0pDQogICAgICAgIHNlbGYuc2VuZF9oZWFkZXIoIkFjY2Vzcy1Db250cm9sLUFsbG93LU1ldGhvZHMiLCAiUE9TVCwgT1BUSU9OUyIpDQogICAgICAgIHNlbGYuc2VuZF9oZWFkZXIoIkFjY2Vzcy1Db250cm9sLUFsbG93LUhlYWRlcnMiLCAiQ29udGVudC1UeXBlLCBYLU1FU0hpQ0FEIikNCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQWNjZXNzLUNvbnRyb2wtQWxsb3ctUHJpdmF0ZS1OZXR3b3JrIiwgInRydWUiKQ0KICAgICAgICBzZWxmLnNlbmRfaGVhZGVyKCJDYWNoZS1Db250cm9sIiwgIm5vLXN0b3JlIikNCiAgICAgICAgc2VsZi5zZW5kX2hlYWRlcigiQ29udGVudC1UeXBlIiwgImFwcGxpY2F0aW9uL29jdGV0LXN0cmVhbSIpDQogICAgICAgIHNlbGYuc2VuZF9oZWFkZXIoIkNvbnRlbnQtTGVuZ3RoIiwgc3RyKGRhdGEuc3RhdCgpLnN0X3NpemUgaWYgaXNpbnN0YW5jZShkYXRhLCBQYXRoKSBlbHNlIGxlbihkYXRhKSkpDQogICAgICAgIHNlbGYuZW5kX2hlYWRlcnMoKQ0KICAgICAgICBpZiBpc2luc3RhbmNlKGRhdGEsIFBhdGgpOg0KICAgICAgICAgICAgd2l0aCBkYXRhLm9wZW4oInJiIikgYXMgc291cmNlOg0KICAgICAgICAgICAgICAgIHNodXRpbC5jb3B5ZmlsZW9iaihzb3VyY2UsIHNlbGYud2ZpbGUpDQogICAgICAgIGVsc2U6DQogICAgICAgICAgICBzZWxmLndmaWxlLndyaXRlKGRhdGEpDQoNCiAgICBkZWYgZG9fT1BUSU9OUyhzZWxmKToNCiAgICAgICAgaWYgc2VsZi5hbGxvd2VkKCk6DQogICAgICAgICAgICBzZWxmLnJlcGx5KDIwNCkNCg0KICAgIGRlZiBkb19QT1NUKHNlbGYpOg0KICAgICAgICBpZiBub3Qgc2VsZi5hbGxvd2VkKCk6DQogICAgICAgICAgICByZXR1cm4NCiAgICAgICAgaWYgbm90IHNlY3JldHMuY29tcGFyZV9kaWdlc3Qoc2VsZi5oZWFkZXJzLmdldCgiWC1NRVNIaUNBRCIsICIiKS5lbmNvZGUoKSwgVE9LRU4uZW5jb2RlKCkpOg0KICAgICAgICAgICAgcmV0dXJuIHNlbGYucmVwbHkoNDAxKQ0KICAgICAgICBpZiBzZWxmLnBhdGggPT0gIi92MS9zdG9wIjoNCiAgICAgICAgICAgIHN0b3BwaW5nLnNldCgpDQogICAgICAgICAgICByZXR1cm4gc2VsZi5yZXBseSgyMDIsIGIiTUVTSGlDQUQtU1ctU1RPUFBJTkciKQ0KICAgICAgICBpZiBzdG9wcGluZy5pc19zZXQoKToNCiAgICAgICAgICAgIHJldHVybiBzZWxmLnJlcGx5KDUwMykNCiAgICAgICAgaWYgc2VsZi5wYXRoID09ICIvdjEvc3RhdHVzIjoNCiAgICAgICAgICAgIHJldHVybiBzZWxmLnJlcGx5KDIwMCwgYiJNRVNIaUNBRC1TVy0xIikNCiAgICAgICAgdHJ5Og0KICAgICAgICAgICAgc2l6ZSA9IGludChzZWxmLmhlYWRlcnMuZ2V0KCJDb250ZW50LUxlbmd0aCIsICIwIikpDQogICAgICAgIGV4Y2VwdCBWYWx1ZUVycm9yOg0KICAgICAgICAgICAgcmV0dXJuIHNlbGYucmVwbHkoNDAwKQ0KICAgICAgICBpZiBub3QgMTYgPD0gc2l6ZSA8PSBMSU1JVDoNCiAgICAgICAgICAgIHJldHVybiBzZWxmLnJlcGx5KDQxMykNCiAgICAgICAgaWYgbm90IHF1ZXVlLmFjcXVpcmUoRmFsc2UpOg0KICAgICAgICAgICAgcmV0dXJuIHNlbGYucmVwbHkoNDI5KQ0KICAgICAgICB0cnk6DQogICAgICAgICAgICB3aXRoIHRlbXBmaWxlLlRlbXBvcmFyeURpcmVjdG9yeShkaXI9c2VsZi5zZXJ2ZXIud29yaykgYXMgZm9sZGVyOg0KICAgICAgICAgICAgICAgIHBhcnQgPSBQYXRoKGZvbGRlcikgLyAoc2VjcmV0cy50b2tlbl9oZXgoMTIpICsgIi5TTERQUlQiKQ0KICAgICAgICAgICAgICAgIHN0ZXAgPSBwYXJ0LndpdGhfc3VmZml4KCIuc3RlcCIpDQogICAgICAgICAgICAgICAgIyBUaGUgZmlyc3QgZm91ciBieXRlcyB2YXJ5IHBlciBkb2N1bWVudC4gQ2hlY2sgdGhlIGNvbnRhaW5lcg0KICAgICAgICAgICAgICAgICMgdmVyc2lvbiBhbmQgY29tcHJlc3NlZCByZWNvcmQgaW5zdGVhZCBvZiBhIHNhbXBsZSdzIHByZWZpeC4NCiAgICAgICAgICAgICAgICBzaWduYXR1cmUgPSBzZWxmLnJmaWxlLnJlYWQobWluKHNpemUsIDY0KSkNCiAgICAgICAgICAgICAgICBtb2Rlcm4gPSAoc2lnbmF0dXJlWzQ6OF0gPT0gYnl0ZXMuZnJvbWhleCgiMDAwMDAwMDQiKQ0KICAgICAgICAgICAgICAgICAgICAgICAgICBhbmQgYnl0ZXMuZnJvbWhleCgiMTQwMDA2MDAwODAwIikgaW4gc2lnbmF0dXJlWzg6XSkNCiAgICAgICAgICAgICAgICBpZiBub3QgbW9kZXJuIGFuZCBub3Qgc2lnbmF0dXJlLnN0YXJ0c3dpdGgoYnl0ZXMuZnJvbWhleCgiZDBjZjExZTBhMWIxMWFlMSIpKToNCiAgICAgICAgICAgICAgICAgICAgcmV0dXJuIHNlbGYucmVwbHkoNDE1KQ0KICAgICAgICAgICAgICAgIHdpdGggcGFydC5vcGVuKCJ3YiIpIGFzIG91dDoNCiAgICAgICAgICAgICAgICAgICAgb3V0LndyaXRlKHNpZ25hdHVyZSkNCiAgICAgICAgICAgICAgICAgICAgbGVmdCA9IHNpemUgLSBsZW4oc2lnbmF0dXJlKQ0KICAgICAgICAgICAgICAgICAgICB3aGlsZSBsZWZ0Og0KICAgICAgICAgICAgICAgICAgICAgICAgYmxvY2sgPSBzZWxmLnJmaWxlLnJlYWQobWluKGxlZnQsIDEwNDg1NzYpKQ0KICAgICAgICAgICAgICAgICAgICAgICAgaWYgbm90IGJsb2NrOg0KICAgICAgICAgICAgICAgICAgICAgICAgICAgIHJldHVybg0KICAgICAgICAgICAgICAgICAgICAgICAgb3V0LndyaXRlKGJsb2NrKQ0KICAgICAgICAgICAgICAgICAgICAgICAgbGVmdCAtPSBsZW4oYmxvY2spDQogICAgICAgICAgICAgICAgd2l0aCBjb252ZXJzaW9uOg0KICAgICAgICAgICAgICAgICAgICByZXN1bHQgPSBzdWJwcm9jZXNzLnJ1bigNCiAgICAgICAgICAgICAgICAgICAgICAgIFtzZWxmLnNlcnZlci5zaGVsbCwgIi1Ob1Byb2ZpbGUiLCAiLU5vbkludGVyYWN0aXZlIiwgIi1TVEEiLCAiLUNvbW1hbmQiLA0KICAgICAgICAgICAgICAgICAgICAgICAgICIkRXJyb3JBY3Rpb25QcmVmZXJlbmNlPSdTdG9wJzsgIg0KICAgICAgICAgICAgICAgICAgICAgICAgICJbdm9pZF1bUmVmbGVjdGlvbi5Bc3NlbWJseV06OkxvYWRGcm9tKCRlbnY6TUVTSF9ETEwpOyAiDQogICAgICAgICAgICAgICAgICAgICAgICAgImV4aXQgKFtDb252ZXJ0UGFydF06OlJ1bihbc3RyaW5nW11dQCgkZW52Ok1FU0hfUEFSVCwkZW52Ok1FU0hfU1RFUCkpKSJdLA0KICAgICAgICAgICAgICAgICAgICAgICAgY3JlYXRpb25mbGFncz1oaWRkZW4sDQogICAgICAgICAgICAgICAgICAgICAgICBlbnY9ZGljdChvcy5lbnZpcm9uLCBNRVNIX0RMTD1zdHIoc2VsZi5zZXJ2ZXIuY29udmVydGVyKSwNCiAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIE1FU0hfUEFSVD1zdHIocGFydCksIE1FU0hfU1RFUD1zdHIoc3RlcCkpKQ0KICAgICAgICAgICAgICAgIGlmIHJlc3VsdC5yZXR1cm5jb2RlIG9yIG5vdCBzdGVwLmV4aXN0cygpOg0KICAgICAgICAgICAgICAgICAgICByZXR1cm4gc2VsZi5yZXBseSg0MjIpDQogICAgICAgICAgICAgICAgd2l0aCBzdGVwLm9wZW4oInJiIikgYXMgc3RyZWFtOg0KICAgICAgICAgICAgICAgICAgICBpZiBub3Qgc3RyZWFtLnJlYWQoODApLmxzdHJpcCgpLnN0YXJ0c3dpdGgoYiJJU08tMTAzMDMtMjE7Iik6DQogICAgICAgICAgICAgICAgICAgICAgICByZXR1cm4gc2VsZi5yZXBseSg0MjIpDQogICAgICAgICAgICAgICAgc2VsZi5yZXBseSgyMDAsIHN0ZXApDQogICAgICAgIGZpbmFsbHk6DQogICAgICAgICAgICBxdWV1ZS5yZWxlYXNlKCkNCg0KDQpjbGFzcyBTZXJ2ZXIoVGhyZWFkaW5nSFRUUFNlcnZlcik6DQogICAgZGFlbW9uX3RocmVhZHMgPSBGYWxzZQ0KICAgIGFsbG93X3JldXNlX2FkZHJlc3MgPSBGYWxzZQ0KDQoNCmRlZiBwYW5lbChzZXJ2ZXIsIGV2ZW50KToNCiAgICBpbXBvcnQgdGtpbnRlciBhcyB0aw0KICAgIGZyb20gdGtpbnRlciBpbXBvcnQgdHRrDQogICAgd2luZG93ID0gdGsuVGsoKQ0KICAgIHdpbmRvdy50aXRsZSgiTUVTSGlDQUQgwrcgU29saWRXb3JrcyIpDQogICAgd2luZG93LnJlc2l6YWJsZShGYWxzZSwgRmFsc2UpDQogICAgZnJhbWUgPSB0dGsuRnJhbWUod2luZG93LCBwYWRkaW5nPTE4KQ0KICAgIGZyYW1lLnBhY2soKQ0KICAgIHR0ay5MYWJlbChmcmFtZSwgdGV4dD0iQ2xhdmUgdGVtcG9yYWwgcGFyYSBDb25maWd1cmFjacOzbiDihpIgUGx1Z2lucyIpLnBhY2soYW5jaG9yPSJ3IikNCiAgICBrZXkgPSB0dGsuRW50cnkoZnJhbWUsIHdpZHRoPTQ0KQ0KICAgIGtleS5pbnNlcnQoMCwgVE9LRU4pDQogICAga2V5LmNvbmZpZ3VyZShzdGF0ZT0icmVhZG9ubHkiKQ0KICAgIGtleS5wYWNrKGZpbGw9IngiLCBwYWR5PTgpDQoNCiAgICBkZWYgY29weSgpOg0KICAgICAgICB3aW5kb3cuY2xpcGJvYXJkX2NsZWFyKCkNCiAgICAgICAgd2luZG93LmNsaXBib2FyZF9hcHBlbmQoVE9LRU4pDQogICAgICAgIHdpbmRvdy53aXRoZHJhdygpDQoNCiAgICB0dGsuQnV0dG9uKGZyYW1lLCB0ZXh0PSJDb3BpYXIgY2xhdmUgeSB0cmFiYWphciBlbiBzZWd1bmRvIHBsYW5vIiwgY29tbWFuZD1jb3B5KS5wYWNrKGZpbGw9IngiKQ0KICAgIHR0ay5MYWJlbChmcmFtZSwgdGV4dD0iQWwgY2VycmFyIGVzdGEgdmVudGFuYSBlbCBjb25lY3RvciBzaWd1ZSBhY3Rpdm8uXG5BYnJlIGVsIENNRCBvdHJhIHZleiBwYXJhIHZvbHZlciBhIHZlcmxvLiIpLnBhY2socGFkeT0xMCkNCiAgICB0dGsuQnV0dG9uKGZyYW1lLCB0ZXh0PSJEZXRlbmVyIGNvbmVjdG9yIiwgY29tbWFuZD1zdG9wcGluZy5zZXQpLnBhY2soZmlsbD0ieCIpDQogICAgd2luZG93LnByb3RvY29sKCJXTV9ERUxFVEVfV0lORE9XIiwgd2luZG93LndpdGhkcmF3KQ0KICAgIHdvcmtlciA9IHRocmVhZGluZy5UaHJlYWQodGFyZ2V0PXNlcnZlci5zZXJ2ZV9mb3JldmVyLCBhcmdzPSgwLjE1LCkpDQogICAgd29ya2VyLnN0YXJ0KCkNCg0KICAgIGRlZiBwb2xsKCk6DQogICAgICAgIGlmIHN0b3BwaW5nLmlzX3NldCgpOg0KICAgICAgICAgICAgd2luZG93LmRlc3Ryb3koKQ0KICAgICAgICAgICAgcmV0dXJuDQogICAgICAgIGlmIGN0eXBlcy53aW5kbGwua2VybmVsMzIuV2FpdEZvclNpbmdsZU9iamVjdChjdHlwZXMuY192b2lkX3AoZXZlbnQpLCAwKSA9PSAwOg0KICAgICAgICAgICAgd2luZG93LmRlaWNvbmlmeSgpDQogICAgICAgICAgICB3aW5kb3cubGlmdCgpDQogICAgICAgICAgICB3aW5kb3cuZm9jdXNfZm9yY2UoKQ0KICAgICAgICB3aW5kb3cuYWZ0ZXIoMTUwLCBwb2xsKQ0KDQogICAgdHJ5Og0KICAgICAgICBwb2xsKCkNCiAgICAgICAgd2luZG93Lm1haW5sb29wKCkNCiAgICBmaW5hbGx5Og0KICAgICAgICBzZXJ2ZXIuc2h1dGRvd24oKQ0KICAgICAgICB3b3JrZXIuam9pbigpDQoNCg0KZGVmIG1haW4oZXZlbnQpOg0KICAgIGRsbCA9IFBhdGgob3MuZW52aXJvbi5nZXQoIk1FU0hpQ0FEX1NXX0RMTCIsIHIiQzpcUHJvZ3JhbSBGaWxlc1xTT0xJRFdPUktTIENvcnBcU09MSURXT1JLU1xTb2xpZFdvcmtzLkludGVyb3Auc2xkd29ya3MuZGxsIikpDQogICAgaWYgbm90IGRsbC5pc19maWxlKCk6DQogICAgICAgIHJhaXNlIFJ1bnRpbWVFcnJvcigiTm8gc2UgZW5jb250cm8gU29saWRXb3Jrcy4gSW5kaWNhIGxhIHJ1dGEgZGUgU29saWRXb3Jrcy5JbnRlcm9wLnNsZHdvcmtzLmRsbCBlbiBNRVNIaUNBRF9TV19ETEwuIikNCiAgICBjb21waWxlciA9IFBhdGgob3MuZW52aXJvblsiV0lORElSIl0pIC8gIk1pY3Jvc29mdC5ORVQvRnJhbWV3b3JrNjQvdjQuMC4zMDMxOS9jc2MuZXhlIg0KICAgIHdpdGggU2VydmVyKEFERFJFU1MsIEJyaWRnZSkgYXMgc2VydmVyLCB3b3Jrc3BhY2UoKSBhcyB3b3JrOg0KICAgICAgICBzZXJ2ZXIud29yayA9IHdvcmsNCiAgICAgICAgc2VydmVyLnNoZWxsID0gUGF0aChvcy5lbnZpcm9uWyJXSU5ESVIiXSkgLyAiU3lzdGVtMzIvV2luZG93c1Bvd2VyU2hlbGwvdjEuMC9wb3dlcnNoZWxsLmV4ZSINCiAgICAgICAgc2VydmVyLmNvbnZlcnRlciA9IFBhdGgod29yaykgLyAiQ29udmVydC5kbGwiDQogICAgICAgIHNvdXJjZSA9IFBhdGgod29yaykgLyAiQ29udmVydC5jcyINCiAgICAgICAgc291cmNlLndyaXRlX3RleHQoQ09OVkVSVEVSX1NPVVJDRSwgZW5jb2Rpbmc9InV0ZjgiKQ0KICAgICAgICBzdWJwcm9jZXNzLnJ1bihbY29tcGlsZXIsICIvbm9sb2dvIiwgIi90YXJnZXQ6bGlicmFyeSIsICIvcGxhdGZvcm06eDY0IiwgIi9saW5rOiIgKyBzdHIoZGxsKSwNCiAgICAgICAgICAgICAgICAgICAgICAgICIvb3V0OiIgKyBzdHIoc2VydmVyLmNvbnZlcnRlciksIHNvdXJjZV0sDQogICAgICAgICAgICAgICAgICAgICAgIGNyZWF0aW9uZmxhZ3M9aGlkZGVuLCBlbnY9ZGljdChvcy5lbnZpcm9uLCBURU1QPXdvcmssIFRNUD13b3JrKSwgY2hlY2s9VHJ1ZSkNCiAgICAgICAgdHJ5Og0KICAgICAgICAgICAgcGFuZWwoc2VydmVyLCBldmVudCkNCiAgICAgICAgZmluYWxseToNCiAgICAgICAgICAgIHNlcnZlci5zZXJ2ZXJfY2xvc2UoKSAgIyBXYWl0IGZvciBhY3RpdmUgY29udmVyc2lvbnMgYmVmb3JlIGNsZWFudXAuDQoNCg0KQ09OVkVSVEVSX1NPVVJDRSA9ICd1c2luZyBTeXN0ZW07XG51c2luZyBTeXN0ZW0uSU87XG51c2luZyBTeXN0ZW0uR2xvYmFsaXphdGlvbjtcbnVzaW5nIFNvbGlkV29ya3MuSW50ZXJvcC5zbGR3b3JrcztcblxucHVibGljIGNsYXNzIENvbnZlcnRQYXJ0IHtcbiAgICBbU1RBVGhyZWFkXVxuICAgIHB1YmxpYyBzdGF0aWMgaW50IFJ1bihzdHJpbmdbXSBmaWxlcykge1xuICAgICAgICBJU2xkV29ya3Mgc3cgPSBudWxsO1xuICAgICAgICBJTW9kZWxEb2MyIGRvYyA9IG51bGw7XG4gICAgICAgIHRyeSB7XG4gICAgICAgICAgICBzdyA9IChJU2xkV29ya3MpQWN0aXZhdG9yLkNyZWF0ZUluc3RhbmNlKFR5cGUuR2V0VHlwZUZyb21Qcm9nSUQoIlNsZFdvcmtzLkFwcGxpY2F0aW9uIiwgdHJ1ZSkpO1xuICAgICAgICAgICAgaW50IGVycm9ycyA9IDAsIHdhcm5pbmdzID0gMDtcbiAgICAgICAgICAgIC8vIFNpbGVudCArIHJlYWQtb25seS4gVGhlIHBhdGggaXMgYSB1bmlxdWUgcHJpdmF0ZSBjb3B5LlxuICAgICAgICAgICAgZG9jID0gc3cuT3BlbkRvYzYoZmlsZXNbMF0sIDEsIDMsICIiLCByZWYgZXJyb3JzLCByZWYgd2FybmluZ3MpO1xuICAgICAgICAgICAgaWYgKGRvYyA9PSBudWxsIHx8IGVycm9ycyAhPSAwKSB7XG4gICAgICAgICAgICAgICAgQ29uc29sZS5FcnJvci5Xcml0ZUxpbmUoIk9wZW5Eb2M2ICIgKyBlcnJvcnMpO1xuICAgICAgICAgICAgICAgIHJldHVybiAyO1xuICAgICAgICAgICAgfVxuICAgICAgICAgICAgaWYgKGZpbGVzLkxlbmd0aCA+IDIgJiYgZmlsZXNbMl0gPT0gIm1lYXN1cmUiKSB7XG4gICAgICAgICAgICAgICAgSVBhcnREb2MgcGFydCA9IChJUGFydERvYylkb2M7XG4gICAgICAgICAgICAgICAgdmFyIHNvbGlkcyA9IHBhcnQuR2V0Qm9kaWVzMigwLCBmYWxzZSkgYXMgb2JqZWN0W10gPz8gbmV3IG9iamVjdFswXTtcbiAgICAgICAgICAgICAgICB2YXIgc2hlZXRzID0gcGFydC5HZXRCb2RpZXMyKDEsIGZhbHNlKSBhcyBvYmplY3RbXSA/PyBuZXcgb2JqZWN0WzBdO1xuICAgICAgICAgICAgICAgIGludCBmYWNlcyA9IDAsIG9wZW5GYWNlcyA9IDA7XG4gICAgICAgICAgICAgICAgZG91YmxlIHZvbHVtZSA9IDAsIGFyZWEgPSAwO1xuICAgICAgICAgICAgICAgIGZvcmVhY2ggKElCb2R5MiBib2R5IGluIHNvbGlkcykge1xuICAgICAgICAgICAgICAgICAgICBmYWNlcyArPSBib2R5LkdldEZhY2VDb3VudCgpO1xuICAgICAgICAgICAgICAgICAgICBkb3VibGVbXSBwcm9wcyA9IChkb3VibGVbXSlib2R5LkdldE1hc3NQcm9wZXJ0aWVzKDEuMCk7XG4gICAgICAgICAgICAgICAgICAgIHZvbHVtZSArPSBwcm9wc1szXSAqIDFlOTtcbiAgICAgICAgICAgICAgICAgICAgYXJlYSArPSBwcm9wc1s0XSAqIDFlNjtcbiAgICAgICAgICAgICAgICB9XG4gICAgICAgICAgICAgICAgZm9yZWFjaCAoSUJvZHkyIGJvZHkgaW4gc2hlZXRzKSBvcGVuRmFjZXMgKz0gYm9keS5HZXRGYWNlQ291bnQoKTtcbiAgICAgICAgICAgICAgICBDb25zb2xlLldyaXRlTGluZShTdHJpbmcuRm9ybWF0KEN1bHR1cmVJbmZvLkludmFyaWFudEN1bHR1cmUsXG4gICAgICAgICAgICAgICAgICAgICJ7MH0sezF9LHsyfSx7M30sezQ6Un0sezU6Un0iLCBzb2xpZHMuTGVuZ3RoLCBzaGVldHMuTGVuZ3RoLCBmYWNlcywgb3BlbkZhY2VzLCB2b2x1bWUsIGFyZWEpKTtcbiAgICAgICAgICAgICAgICByZXR1cm4gMDtcbiAgICAgICAgICAgIH1cbiAgICAgICAgICAgIGJvb2wgc2F2ZWQ7XG4gICAgICAgICAgICBjb25zdCBpbnQgc3RlcEFQID0gNzU7XG4gICAgICAgICAgICBpbnQgb3JpZ2luYWwgPSBzdy5HZXRVc2VyUHJlZmVyZW5jZUludGVnZXJWYWx1ZShzdGVwQVApO1xuICAgICAgICAgICAgYm9vbCBjaGFuZ2VkID0gZmFsc2U7XG4gICAgICAgICAgICB0cnkge1xuICAgICAgICAgICAgICAgIC8vIFNXIDIwMjMgZXhwb3J0cyBmYWNlIGNvbG91cnMgd2l0aCBBUDIxNC4gUmVzdG9yZSB0aGUgcHJldmlvdXNcbiAgICAgICAgICAgICAgICAvLyBjaG9pY2UgaW1tZWRpYXRlbHkgYWZ0ZXIgU2F2ZUFzLCBldmVuIG9uIGEgZmFpbGVkIGV4cG9ydC5cbiAgICAgICAgICAgICAgICBpZiAob3JpZ2luYWwgPT0gMjAzKVxuICAgICAgICAgICAgICAgICAgICBjaGFuZ2VkID0gc3cuU2V0VXNlclByZWZlcmVuY2VJbnRlZ2VyVmFsdWUoc3RlcEFQLCAyMTQpO1xuICAgICAgICAgICAgICAgIHNhdmVkID0gZG9jLkV4dGVuc2lvbi5TYXZlQXMoZmlsZXNbMV0sIDAsIDMsIG51bGwsIHJlZiBlcnJvcnMsIHJlZiB3YXJuaW5ncyk7XG4gICAgICAgICAgICB9IGZpbmFsbHkge1xuICAgICAgICAgICAgICAgIGlmIChjaGFuZ2VkICYmIHN3LkdldFVzZXJQcmVmZXJlbmNlSW50ZWdlclZhbHVlKHN0ZXBBUCkgPT0gMjE0ICYmXG4gICAgICAgICAgICAgICAgICAgICFzdy5TZXRVc2VyUHJlZmVyZW5jZUludGVnZXJWYWx1ZShzdGVwQVAsIG9yaWdpbmFsKSlcbiAgICAgICAgICAgICAgICAgICAgQ29uc29sZS5FcnJvci5Xcml0ZUxpbmUoIlJldmlzYSBsYSBwcmVmZXJlbmNpYSBTVEVQIGRlIFNvbGlkV29ya3MuIik7XG4gICAgICAgICAgICB9XG4gICAgICAgICAgICBpZiAoIXNhdmVkIHx8IGVycm9ycyAhPSAwIHx8ICFGaWxlLkV4aXN0cyhmaWxlc1sxXSkpIHtcbiAgICAgICAgICAgICAgICBDb25zb2xlLkVycm9yLldyaXRlTGluZSgiU2F2ZUFzICIgKyBlcnJvcnMpO1xuICAgICAgICAgICAgICAgIHJldHVybiAzO1xuICAgICAgICAgICAgfVxuICAgICAgICAgICAgcmV0dXJuIDA7XG4gICAgICAgIH0gY2F0Y2ggKEV4Y2VwdGlvbiBlKSB7XG4gICAgICAgICAgICBDb25zb2xlLkVycm9yLldyaXRlTGluZShlLk1lc3NhZ2UpO1xuICAgICAgICAgICAgcmV0dXJuIDE7XG4gICAgICAgIH0gZmluYWxseSB7XG4gICAgICAgICAgICBpZiAoZG9jICE9IG51bGwpIHN3LkNsb3NlRG9jKGRvYy5HZXRUaXRsZSgpKTtcbiAgICAgICAgfVxuICAgIH1cbn1cbicNCg0KaWYgX19uYW1lX18gPT0gIl9fbWFpbl9fIjoNCiAgICBpZiBzeXMuYXJndlsxOl0gIT0gWyItLXBhbmVsIl06DQogICAgICAgIGFyZ3MgPSBbc3lzLmV4ZWN1dGFibGUsICItSSIsICItQiJdDQogICAgICAgIGlmIFBhdGgoX19maWxlX18pLnN1ZmZpeC5sb3dlcigpID09ICIuY21kIjoNCiAgICAgICAgICAgIGFyZ3MuYXBwZW5kKCIteCIpDQogICAgICAgIHN1YnByb2Nlc3MuUG9wZW4oYXJncyArIFtzdHIoUGF0aChfX2ZpbGVfXykucmVzb2x2ZSgpKSwgIi0tcGFuZWwiXSwNCiAgICAgICAgICAgICAgICAgICAgICAgICBjcmVhdGlvbmZsYWdzPWhpZGRlbiwgc3RkaW49c3VicHJvY2Vzcy5ERVZOVUxMLA0KICAgICAgICAgICAgICAgICAgICAgICAgIHN0ZG91dD1zdWJwcm9jZXNzLkRFVk5VTEwsIHN0ZGVycj1zdWJwcm9jZXNzLkRFVk5VTEwpDQogICAgICAgIHN5cy5leGl0KDApDQogICAga2VybmVsID0gY3R5cGVzLndpbmRsbC5rZXJuZWwzMg0KICAgIGtlcm5lbC5DcmVhdGVFdmVudFcucmVzdHlwZSA9IGN0eXBlcy5jX3ZvaWRfcA0KICAgIGV2ZW50ID0ga2VybmVsLkNyZWF0ZUV2ZW50VyhOb25lLCBGYWxzZSwgRmFsc2UsIHIiTG9jYWxcTUVTSGlDQUQuU29saWRXb3Jrcy40NzgzMSIpDQogICAgZXhpc3RzID0ga2VybmVsLkdldExhc3RFcnJvcigpID09IDE4Mw0KICAgIHRyeToNCiAgICAgICAgaWYgbm90IGV2ZW50Og0KICAgICAgICAgICAgcmFpc2UgY3R5cGVzLldpbkVycm9yKCkNCiAgICAgICAgaWYgZXhpc3RzOg0KICAgICAgICAgICAga2VybmVsLlNldEV2ZW50KGN0eXBlcy5jX3ZvaWRfcChldmVudCkpDQogICAgICAgIGVsc2U6DQogICAgICAgICAgICBtYWluKGV2ZW50KQ0KICAgIGV4Y2VwdCBFeGNlcHRpb24gYXMgZXJyb3I6DQogICAgICAgIG1lc3NhZ2UgPSBzdHIoZXJyb3IpDQogICAgICAgIGlmIGdldGF0dHIoZXJyb3IsICJ3aW5lcnJvciIsIE5vbmUpIGluICgxMDA0OCwgMTAwMTMpOg0KICAgICAgICAgICAgbWVzc2FnZSA9ICJFbCBwdWVydG8gNDc4MzEgZXN0w6Egb2N1cGFkby4gQ2llcnJhIGVsIGNvbmVjdG9yIGFudGVyaW9yIGFudGVzIGRlIGluaWNpYXIgZXN0ZS4iDQogICAgICAgIGN0eXBlcy53aW5kbGwudXNlcjMyLk1lc3NhZ2VCb3hXKE5vbmUsIG1lc3NhZ2UsICJNRVNIaUNBRCDCtyBTb2xpZFdvcmtzIiwgMTYpDQogICAgZmluYWxseToNCiAgICAgICAgaWYgZXZlbnQ6DQogICAgICAgICAgICBrZXJuZWwuQ2xvc2VIYW5kbGUoY3R5cGVzLmNfdm9pZF9wKGV2ZW50KSkNCg==";
 // Render the same local coordinates used by the E3D export, including arc
 // sense and construction edges. Delay canvas allocation until expansion.
 function swSketchPreview(row,g,el){
@@ -8637,16 +8907,20 @@ function swRepairMode(){
 // What the user should know about a part that does not open exactly as saved.
 const swMillimetres=x=>(Math.ceil(x*100-1e-6)/100).toFixed(2);
 function swNotice({gap=0,gaps=0,count=0,sheets=0,solids=0,lost=0,slivers=0}){
+ const absent=lost?["Superficies que no se pudieron leer y faltan: "+lost+"."]:[];
+ if(lost&&!sheets&&!gaps&&!count)return {mark:"",title:"Con Superficies",text:absent};
  if(sheets){
   const text=[solids?"Este archivo trae "+solids+(solids===1?" sólido":" sólidos")+" y "+sheets+(sheets===1?" superficie suelta.":" superficies sueltas."):"Este archivo solo trae superficies, no un sólido.",
    "Las superficies no tienen volumen ni peso.","Algunas caras pueden verse incompletas."];
   if(gap>.001)text.push("Algunos bordes pueden variar hasta "+swMillimetres(gap)+" mm.");
-  if(lost)text.push("Superficies que no se pudieron leer y faltan: "+lost+".");
+  if(slivers)text.push("Cavidades internas sin espesor que se omitieron: "+slivers+".");
+  if(count)text.push("Se omitieron contornos diminutos, de menos de 0.01 mm: "+count+".");
+  text.push(...absent);
   return {mark:solids?" (Con Superficies)":" (Sólo Superficies)",title:solids?"Con Superficies":"Sólo Superficies",text}
  }
- if(count)return {mark:" (Reparado)",title:"Pieza Reparada",text:["Se omitieron contornos diminutos, de menos de 0.01 mm: "+count+".","Revisa la geometría antes de fabricar."]};
+ if(count)return {mark:" (Reparado)",title:"Pieza Reparada",text:["Se omitieron contornos diminutos, de menos de 0.01 mm: "+count+".",...absent,"Revisa la geometría antes de fabricar."]};
  return {mark:" (Reparado)",title:"Pieza Reparada",text:["El archivo trae bordes que no se tocan. Se cerraron para poder abrir la pieza.",
-  "Bordes cerrados: "+gaps+". Pueden variar hasta "+swMillimetres(gap)+" mm.",...slivers?["Cavidades internas sin espesor que se omitieron: "+slivers+"."]:[],"Revisa la geometría antes de fabricar."]}
+  "Bordes cerrados: "+gaps+". Pueden variar hasta "+swMillimetres(gap)+" mm.",...slivers?["Cavidades internas sin espesor que se omitieron: "+slivers+"."]:[],...absent,"Revisa la geometría antes de fabricar."]}
 }
 function cardNotice(card,it){
  const n=it.notice;
@@ -8689,7 +8963,7 @@ async function parseBlob(blob,fileName,key2,job=null){
   const {step,verification}=await recognizeSW(buf,fileName,report,check,partition,"repair",swCache);
   check();
   if(!verification.repaired||verification.repaired!==count)throw Error("swGeometry");
-  return noted(step,verification,{count})
+  return noted(step,verification,{...verification,count})
  }
  if(job?.swRepair){
   buf=await blob.arrayBuffer();
@@ -8753,6 +9027,8 @@ async function parseBlob(blob,fileName,key2,job=null){
      report("Leyendo topología Parasolid…");
      const {step,verification,project,micro,fallback}=await recognizeSW(buf,fileName,report,check,partition,true,swCache);
      if(micro>0&&micro<=16)repairOption={partition,count:micro};
+     if(verification.sheets)return await noted(step,verification,verification);
+     const {mark,...unread}=swNotice(verification),told=verification.lost?{notice:unread}:{};
      const plainCheck=verification.sequenceStep?{...verification,sequenceStep:undefined}:verification;
      for(const option of [project,fallback]){
       if(!option)continue;
@@ -8761,12 +9037,12 @@ async function parseBlob(blob,fileName,key2,job=null){
        const name=option.name+".e3d";
        if(option.recognition?.route==="ResolvedFeatures-Sequence")report("Reconstruyendo la secuencia de operaciones…");
        const r=await parseModel(native,name,key2,job,option===project?verification:plainCheck);
-       return {...r,blob:native,fileName:name,size:native.size}
+       return {...r,...told,blob:native,fileName:name,size:native.size}
       }catch(e){check();if(e.message==="occt")throw e}
      }
      const payload=new Blob([step],{type:"model/step"}),name=fileName.replace(/(?:\.step)?\.sldprt$/i,".step");
      const r=await parseModel(payload,name,key2,job,plainCheck);
-     return {...r,blob:payload,fileName:name,size:payload.size}
+     return {...r,...told,blob:payload,fileName:name,size:payload.size}
     }catch(e){check();if(e.message==="occt")throw e;if(e.swPrevious)swPrevious=true;failures.push([partition,String(e.message)])}
    }
   }
