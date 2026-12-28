@@ -657,7 +657,7 @@ function restoreRoundBands(body){
   if(!oc.BRepLib.OrientClosedSolid(solid))return;
   const after=many(solid,T().TopAbs_FACE);
   if(after.length!==fs.length-replace.size+bands.length)return;
-  if(!keep(new oc.BRepCheck_Analyzer(solid,true,false)).IsValid_2())return;
+  if(!wellMade(solid))return;
   const before=dimensions(S),now=dimensions(solid);
   if(!before.every((v,i)=>v>0&&Math.abs(now[i]-v)<=Math.max(1e-7,v*1e-6)))return;
   const cols={};
@@ -1024,6 +1024,67 @@ function drawBorders(S){
  }finally{B.delete();P.delete();DU.delete();DV.delete()}
  return drawn
 }
+// The full check of a face compares its borders two by two: with a thousand
+// holes it takes minutes. On a plane, holes whose boxes do not touch can
+// neither cross nor hold one another. Check them in groups, always with the
+// outer border and with every hole they touch. null: not that kind of face.
+function holeGroups(f0){
+ if(explore(f0,T().TopAbs_WIRE).length<150)return null;
+ const own=[],keep=x=>{own.push(x);return x},done=x=>{own.forEach(o=>o.delete());return x};
+ const f=keep(oc.TopoDS.Face_1(keep(f0.Oriented(oc.TopAbs_Orientation.TopAbs_FORWARD)))),ad=keep(new oc.BRepAdaptor_Surface_2(f,false));
+ if(ad.GetType()!==GT().GeomAbs_Plane)return done(null);
+ const list=explore(f,T().TopAbs_WIRE).map(w=>{
+  keep(w);const b=keep(new oc.Bnd_Box_1);oc.BRepBndLib.Add(w,b,false);
+  return b.IsVoid()?null:{w,lo:P3(keep(b.CornerMin())),hi:P3(keep(b.CornerMax()))}
+ });
+ if(!list.every(Boolean))return done(null);
+ const size=a=>len(sub(a.hi,a.lo)),outer=list.reduce((a,b)=>size(b)>size(a)?b:a),holes=list.filter(a=>a!==outer);
+ const k=[0,1,2].reduce((a,b)=>outer.hi[b]-outer.lo[b]>outer.hi[a]-outer.lo[a]?b:a);
+ holes.sort((a,b)=>a.lo[k]-b.lo[k]);
+ const root=holes.map((_,i)=>i),find=i=>{while(root[i]!==i)i=root[i]=root[root[i]];return i};
+ for(let i=0;i<holes.length;i++)for(let j=i+1;j<holes.length&&holes[j].lo[k]<=holes[i].hi[k];j++)
+  if([0,1,2].every(d=>holes[i].lo[d]<=holes[j].hi[d]&&holes[j].lo[d]<=holes[i].hi[d]))root[find(j)]=find(i);
+ const sets=new Map;holes.forEach((h,i)=>{const r=find(i);if(!sets.has(r))sets.set(r,[]);sets.get(r).push(h)});
+ const groups=[];let last=null;
+ for(const s of sets.values()){if(last&&last.length+s.length<=8)last.push(...s);else groups.push(last=s.slice())}
+ const B=keep(new oc.BRep_Builder);
+ return done(groups.map(g=>{
+  const face=f.EmptyCopied();
+  for(const h of [outer,...g])B.Add(face,h.w);
+  const turned=face.Oriented(f0.Orientation_1());face.delete();return turned
+ }))
+}
+// Every edge used twice, once each way: the faces of the shell agree. False only
+// means that it is not that simple.
+function pairedEdges(shell){
+ const uses=new Map,list=explore(shell,T().TopAbs_EDGE),ahead=oc.TopAbs_Orientation.TopAbs_FORWARD,back=oc.TopAbs_Orientation.TopAbs_REVERSED;
+ try{
+  for(const e of list){
+   const way=e.Orientation_1();if(way!==ahead&&way!==back)return false;
+   const key=e.HashCode(2147483647),same=uses.get(key)||[];uses.set(key,same);
+   let u=same.find(u=>u.e.IsSame(e));if(!u)same.push(u={e,f:0,r:0});
+   way===ahead?u.f++:u.r++
+  }
+  for(const same of uses.values())for(const u of same)if(u.f!==1||u.r!==1)return false;
+  return true
+ }finally{list.forEach(e=>e.delete())}
+}
+// The same answer as one full check of the shape. With such a face in it, ask
+// for each solid, shell and face on its own: even the check without geometry
+// compares all the borders of a face.
+function wellMade(S){
+ const ask=s=>{const t=new oc.BRepCheck_Analyzer(s,true,false);try{return t.IsValid_2()}finally{t.delete()}};
+ const faces=explore(S,T().TopAbs_FACE),parts=faces.map(holeGroups),own=[],keep=x=>{own.push(x);return x},fine=oc.BRepCheck_Status.BRepCheck_NoError;
+ const clean=c=>{const l=c.Status();return l.Size()===1&&l.First_1()===fine};
+ const shells=s=>explore(s,T().TopAbs_SHELL).map(x=>keep(new oc.BRepCheck_Shell(keep(oc.TopoDS.Shell_1(keep(x))))));
+ try{
+  if(!parts.some(Boolean))return ask(S);
+  return shells(S).every(clean)&&
+   explore(S,T().TopAbs_SOLID).every(s=>clean(keep(new oc.BRepCheck_Solid(keep(oc.TopoDS.Solid_1(keep(s))))))&&
+    shells(s).every((c,i)=>c.Closed(false)===fine&&(pairedEdges(explore(s,T().TopAbs_SHELL).map(keep)[i])||c.Orientation(false)===fine)))&&
+   faces.every((f,i)=>parts[i]?parts[i].every(ask):ask(f))
+ }finally{faces.forEach(f=>f.delete());parts.forEach(p=>p?.forEach(q=>q.delete()));own.reverse().forEach(o=>o.delete())}
+}
 // The usual repairs go through every face, and most need none. Finish the
 // borders, look at each face, repair only those that ask for it, and check the
 // whole body once. null: not sound this way. sheet: loose surfaces, counted
@@ -1031,7 +1092,7 @@ function drawBorders(S){
 function settle(S,sheet){
  const SH=T().TopAbs_SHAPE,ed=new oc.ShapeFix_Edge,ctx=new oc.Handle_ShapeBuild_ReShape_2(new oc.ShapeBuild_ReShape),re=ctx.get();
  let split=false,L=[];
- const sound=(f,geo)=>{const t=new oc.BRepCheck_Analyzer(f,geo,false);try{return t.IsValid_2()}finally{t.delete()}};
+ const sound=(f,geo)=>{if(geo)return wellMade(f);const t=new oc.BRepCheck_Analyzer(f,geo,false);try{return t.IsValid_2()}finally{t.delete()}};
  // On the surface each border must start where another ends. At a tip the side
  // with no length is not in the file, and a face without it measures nothing.
  const closed=(f,ad)=>{
@@ -1097,9 +1158,9 @@ function settle(S,sheet){
   if(sheet)return R;
   if(split)R=turn(R);
   for(let k=0;k<3;k++){
+   if(wellMade(R))return R;
    const t=new oc.BRepCheck_Analyzer(R,true,false);
    try{
-    if(t.IsValid_2())return R;
     let n=0;
     for(const f0 of explore(R,T().TopAbs_FACE)){
      try{if(t.IsValid_1(f0))continue;n++;const f=now(f0);if(f)try{repair(f)}finally{f.delete()}}finally{f0.delete()}
@@ -1179,7 +1240,12 @@ function quickTransfer(name){
   if(reader.ReadFile(name)!==oc.IFSelect_ReturnStatus.IFSelect_RetDone)return null;
   const roots=reader.NbRootsForTransfer();if(!roots||reader.TransferRoots(PR())!==roots)return null;
   const S=reader.OneShape();if(S.IsNull())return null;
-  if(!drawBorders(S))return null;
+  // With no free curves the usual way is as good, unless a face has so many
+  // holes that repairing the whole body at once takes minutes.
+  if(!drawBorders(S)){
+   const all=explore(S,T().TopAbs_FACE),many=all.some(f=>explore(f,T().TopAbs_WIRE).length>=150);
+   all.forEach(f=>f.delete());if(!many)return null
+  }
   const whole=settle(S);
   if(whole){done=quickUsed=quickSound=true;lastStepReader=reader;return whole}
   const fix=new oc.ShapeFix_Shape_2(S);
@@ -1265,8 +1331,7 @@ if(swCheck){
  // The same small share of torn faces that verifySW allows on loose surfaces.
  if(quickTorn&&quickTorn.torn>quickTorn.all*.05)throw Error("quick")
 }else if(quickUsed&&!quickSound&&!restore)for(const b of raw){
- const test=new oc.BRepCheck_Analyzer(b.shape,true,false);
- try{if(!test.IsValid_2())throw Error("quick")}finally{test.delete()}
+ if(!wellMade(b.shape))throw Error("quick")
 }
 normalizeExchange(raw,ext);
 if(restore&&restore.length!==raw.length)throw Error("cache mismatch");if(restore){
@@ -1477,8 +1542,7 @@ function verifySW(id,result,reference){
   const test=new oc.BRepCheck_Analyzer(f,true,false);
   try{sheetFaces++;if(!test.IsValid_2())torn++}finally{test.delete();f.delete()}
  }else if(!quickSound){
-  const test=new oc.BRepCheck_Analyzer(S,true,false);
-  try{expect(test.IsValid_2())}finally{test.delete()}
+  expect(wellMade(S))
  }
  const faces=explore(S,T().TopAbs_FACE),remaining=surfaces.slice();
  // Tiny contours touch the larger ones. A face cut in pieces to fit them in is
