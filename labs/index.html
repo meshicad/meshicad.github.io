@@ -8384,6 +8384,18 @@ async function recognizeSW(buffer,fileName,report=()=>{},check=()=>{},partition=
  }
  if(boundary==="mesh")return swMesh(await block("Contents/DisplayLists"),check);
  if(boundary==="configurations")return block(null);
+ if(boundary==="meshOwner"){
+  // The mesh can be from another configuration than the one the file opens.
+  // Its corners tell: compare them with the bodies as the file keeps them.
+  const ids=await block("partitions");
+  if(ids.length<2)return null;
+  const corners=async map=>{const q=await recognizeSW(buffer,fileName,()=>{},check,true,"inspect",map);return q.bodies?q.bodies.flatMap(b=>b.points):q.points};
+  const chosen=new Map,sets=[await corners(chosen)],names=[chosen.get("configuration")];
+  for(const id of ids)if(id!==names[0])try{sets.push(await corners(new Map([["configuration",id]])));names.push(id)}catch{check()}
+  const seen=await swShown(await block("Contents/DisplayLists"),sets,check);
+  let best=0;seen.forEach((s,i)=>{if(s>seen[best]+1e-9)best=i});
+  return best&&seen[best]>.999?names[best]:null
+ }
  if([false,true,"gaps","repair"].includes(boundary)&&!alone){
   const read=mode=>recognizeSW(buffer,fileName,report,check,partition,mode,cache,true),mend=boundary==="gaps"||boundary==="repair";
   let result,sound=null;
@@ -9327,6 +9339,11 @@ async function swCompare(blob,fileName,r,report,check){
  // The two sides of a loose surface look the same from here.
  const sheets=!!r.surfB?.some(Boolean),reach=.1+(r.swGap||0);
  const {all:total,lost}=await swUnseen(mesh,swNear(all,sheets),reach,check);
+ if(lost>.0005*total){
+  let other=null;
+  try{other=await recognizeSW(await blob.arrayBuffer(),"",()=>{},check,true,"meshOwner")}catch{check()}
+  if(other!==null){add("Sin Comprobar","","La malla guardada en el archivo es de otra configuración. No se pudo comprobar que la pieza esté completa.");return r}
+ }
  if(lost>.0005*total)add("Pieza Incompleta"," (Incompleta)","Faltan caras de la pieza original: cerca de "+(100*lost/total<1?"1":Math.round(100*lost/total))+" % de su superficie.","Usa un STEP o IGES de la pieza para fabricar.");
  if(own.length>1){
   const near=swNear(mesh,sheets),gone=[];
@@ -11847,6 +11864,7 @@ for(const [es,en,de] of [["En espera…","Waiting…","Warten…"],
  ["Sin Comprobar", "Not Checked", "Nicht geprüft"],
  ["Cuerpos Ocultos", "Hidden Bodies", "Ausgeblendete Körper"],
  ["El archivo no trae la malla de SolidWorks. No se pudo comprobar que la pieza esté completa.", "The file has no SolidWorks mesh. It was not possible to check that the part is complete.", "Die Datei enthält kein SolidWorks-Netz. Die Vollständigkeit des Teils konnte nicht geprüft werden."],
+ ["La malla guardada en el archivo es de otra configuración. No se pudo comprobar que la pieza esté completa.", "The mesh saved in the file belongs to another configuration. It was not possible to check that the part is complete.", "Das gespeicherte Netz gehört zu einer anderen Konfiguration. Die Vollständigkeit des Teils konnte nicht geprüft werden."],
  ["Usa un STEP o IGES de la pieza para fabricar.", "Use a STEP or IGES of the part for manufacturing.", "Für die Fertigung ein STEP oder IGES des Teils verwenden."],
  ["Puedes mostrarlos desde el árbol de operaciones.", "You can show them from the operation tree.", "Sie lassen sich im Operationsbaum einblenden."],
  ["Este archivo solo trae superficies, no un sólido.", "This file contains only surfaces, not a solid.", "Diese Datei enthält nur Flächen, keinen Volumenkörper."],
