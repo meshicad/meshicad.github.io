@@ -1539,7 +1539,9 @@ function verifySW(id,result,reference){
      const face=oc.TopoDS.Face_1(f),ad=new oc.BRepAdaptor_Surface_2(face,true);
      try{if(ad.GetType()===GT().GeomAbs_Cylinder)cylinders++}finally{ad.delete();face.delete()}
     }
-    expect(cylinders===reference.cylinders+extra)
+    // The extra pieces can also come from a cone or a sphere. Then every
+    // support of the file must still be there, and no other.
+    expect(cylinders===reference.cylinders+extra||sources()===reference.faceCount)
    }
    const shells=explore(S,T().TopAbs_SHELL);
    try{
@@ -1675,7 +1677,14 @@ function checkedMass(S,progress){
   const same=(x,y)=>(open||Math.abs(x.v-y.v)<=2e-5*size)&&Math.abs(x.area-y.area)<=2e-5*mid.area;
   if(same(a,b))return b;
   const c=measure(f,1e-6,false);
-  return same(b,c)?c:null
+  if(same(b,c))return c;
+  // On a revolved face that ends at its axis the coarse adaptive value is the
+  // one astray. The plain one follows the turn exactly, unless the face has
+  // holes: then ask for one more.
+  const ad=new oc.BRepAdaptor_Surface_2(f0,true),turned=ad.GetType()===GT().GeomAbs_SurfaceOfRevolution;ad.delete();
+  if(!turned)return null;
+  if(same(a,c))return a;
+  const d=measure(f,1e-9,false);return same(c,d)?d:null
   }finally{f.delete()}
  })}catch(e){if(crashErr(e))throw e;return mid}
  const bad=parts.flatMap((p,i)=>p?[]:[i]);
@@ -2579,7 +2588,7 @@ function setEdgeHover(o){if(o===edgeHov&&(!o||o.parent===holderG))return;if(edge
 }
 const quickCAD=(()=>{
  // Incrementar al cambiar la lectura o reconstrucción de geometría, incluidos los proyectos E3D.
- const engineVersion='engine-v18-sldprt-rings';
+ const engineVersion='engine-v19-sldprt-domes';
  const waiting=new Map(),MB=1048576,limit=(navigator.deviceMemory||4)<=4?32:128;
  let dbp;
  function db(){
@@ -4774,7 +4783,11 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
     if(!f||!m)break;
     makeEdge(id,f);
     const inner=edgePoints.get(f.edge)||[];
-    for(const p of f.plus?inner:inner.slice().reverse()){near.push(p);track.push(p)}
+    // A ring with no corner of its own: go all the way around, not from the
+    // first quarter to the last.
+    const at=!v&&f.next===id&&edgeTrack.get(f.edge);
+    if(at)for(let j=0;j<=16;j++)track.push(at(f.plus?j/16:1-j/16));
+    for(const p of f.plus?inner:inner.slice().reverse()){near.push(p);if(!at)track.push(p)}
     if(v){near.push(v);track.push(pts.get(verts.get(f.vertex))||v)}
     const other=faces.get(loops.get(m?.loop)?.face),side=s.supports.indexOf(other?.surface),g=geom.get(other?.surface);
     if(side>=0&&g&&g.t>=50){
@@ -4967,6 +4980,30 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
   const circle=add("CIRCLE('',"+place(move(center,x,R),c.n,x)+","+real(r)+")");
   const arc=add("TRIMMED_CURVE('',"+circle+",(PARAMETER_VALUE("+real(range[0])+")),(PARAMETER_VALUE("+real(range[1])+")),.T.,.PARAMETER.)");
   return add("SURFACE_OF_REVOLUTION('',"+arc+","+add("AXIS1_PLACEMENT('',"+point(center)+","+dir(n)+")")+")")
+ }
+ // A torus narrower than its own tube crosses its axis: a dome that ends in a
+ // point where the file has no edge. The engine cannot lay the face out from its
+ // border alone, and with a negative turn (the inner side) STEP has no such torus.
+ // Revolve the arc, with its seam at a corner of the border, and run the border
+ // up to the tip and back.
+ function dome(face,c,n,R,r,outward){
+  // The tip can come as a loop of one point.
+  const own=[],path=[];for(let k=face.loop;k!==1&&own.length<3;k=loops.get(k).next)if(fins.get(loops.get(k)?.first)?.plus!==null)own.push(k);
+  const k=own[0],f=fins.get(loops.get(k)?.first);
+  if(f&&own.length===1){
+   border(k);let g=f;
+   do{const at=edgeTrack.get(g.edge),a=pts.get(verts.get(fins.get(g.mate).vertex));if(at)for(let j=0;j<16;j++)path.push(at(g.plus?j/16:1-j/16));else if(a)path.push(a);g=fins.get(g.next)}while(g!==f&&path.length<4096)
+  }
+  const turns=path.length>2?winding(path,c,n):0,arc=x=>lobe(face,c,n,x,Math.abs(R),r,{n:cross(x,n)});
+  if(Math.abs(turns)!==1)return R<0?{support:arc(meridian(n)),slit:null}:null;
+  const id=fins.get(f.mate).vertex,v=id===1?edgeTrack.get(f.edge)?.(0):pts.get(verts.get(id));
+  need(v,"punta de toro");
+  const d=sub(v,c),w=move(d,n,-dot(d,n)),x=w.map(q=>q/norm(w)),up=(turns>0)===outward?n:n.map(q=>-q);
+  need(norm(w)>1e-4,"punta de toro");
+  const end=add("VERTEX_POINT('',"+point(move(c,up,Math.sqrt(r*r-R*R)))+")");
+  const curve=add("CIRCLE('',"+place(move(c,x,R),cross(x,up),x)+","+real(r)+")");
+  const edge=add("EDGE_CURVE('',"+vertex(id===1?-f.edge:id,v)+","+end+","+curve+",.T.)");
+  return {support:arc(R<0?x.map(q=>-q):x),slit:[true,false].map(s=>add("ORIENTED_EDGE('',*,*,"+edge+","+bool(s)+")"))}
  }
  // The axes of a sphere are arbitrary. A small patch crossed by the seam, or
  // touching a pole, is split into slivers: turn the seam to the far side.
@@ -5299,6 +5336,107 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
  // cylinder, a cone, a round) with free lines that wander over it. No other
  // face uses them, and they spoil the face. Leave only the real contours: the
  // ones shared with other faces or, on an open border, a flat free ring.
+ // Cut each attached cycle once towards the opposite coaxial circle.
+ // The adjacent face uses the very same arcs, in reverse order.
+ const sectors=new Map;
+ function cutBand(steps,list,rings,surface){
+  const loop=loops.get(steps[0].loop),f=fins.get(loops.get(loop.next)?.first);
+  if(!f||f.vertex!==1||rings.length<3||groups.length!==1||micro.size||used.has(f.mate))return null;
+  const g=geom.get(edges.get(f.edge).curve);
+  const mate=fins.get(f.mate);
+  if(g?.t!==31||!mate||mate.next!==f.mate||mate.vertex!==1||sectors.has(f.edge))return null;
+  const {p,n}=g,r=mm(g.a[9]),cuts=[];
+  const flat=surface.t===50,axis=surface.n,offset=sub(p,surface.p);
+  if(norm(cross(axis,n))>1e-10||(flat?Math.abs(dot(offset,n)):norm(cross(offset,n)))>1e-7)return null;
+  const rim=new Set(rings[0].map(i=>steps[i].vertex));
+  let side=0;
+  for(const cycle of rings.slice(1)){
+   let best;
+   for(const i of cycle){
+    const v=steps[i].vertex,q=pts.get(verts.get(v)),h=dot(sub(q,p),n);
+    const gap=flat?norm(sub(q,p))-r:h;
+    if(!side)side=Math.sign(gap);
+    if(!(gap*side>1e-7))return null;
+    if(!best||gap*side<best.gap*side)best={i,q,h,v,gap}
+   }
+   const {q,h}=best,d=sub(move(q,n,-h),p);
+   if(rim.has(best.v)||norm(d)<1e-7)return null;
+   best.b=move(p,d,r/norm(d));cuts.push(best)
+  }
+  cuts.sort((a,b)=>a.i-b.i);
+  // Exactly one turn, in the sense opposite to the full bound.
+  let total=0;
+  for(let j=0;j<cuts.length;j++){
+   const a=cuts[j],b=cuts[(j+1)%cuts.length],u=sub(a.b,p),v=sub(b.b,p);
+   const angle=Math.atan2(dot(cross(u,v),n),dot(u,v))*(g.plus===f.plus?-1:1);
+   if(distance(a.b,b.b)<1e-7)return null;
+   total+=angle<0?angle+2*Math.PI:angle;
+   const seen=new Set([a.v]);
+   for(let i=(a.i+1)%steps.length;;i=(i+1)%steps.length){
+    if(seen.has(steps[i].vertex))return null;
+    seen.add(steps[i].vertex);if(i===b.i)break
+   }
+  }
+  if(Math.abs(total-2*Math.PI)>1e-8)return null;
+  const circle=add("CIRCLE('',"+place(p,n,meridian(n))+","+real(r)+")");
+  const edge=(a,b,c,s)=>add("EDGE_CURVE('',"+[a,b,c,bool(s)].join()+")");
+  const oriented=(e,s)=>add("ORIENTED_EDGE('',*,*,"+e+","+bool(s)+")");
+  for(const c of cuts){
+   const {b,q,v}=c,d=sub(b,q);
+   c.w=add("VERTEX_POINT('',"+point(b)+")");coordinates.push(b);
+   c.line=edge(vertex(v,q),c.w,add("LINE('',"+point(q)+","+add("VECTOR('',"+dir(d.map(x=>x/norm(d)))+",1.)")+")"),true)
+  }
+  const other=[],parts=[];
+  for(let j=0;j<cuts.length;j++){
+   const a=cuts[j],b=cuts[(j+1)%cuts.length],arc=edge(a.w,b.w,circle,g.plus!==f.plus);
+   other.push(oriented(arc,true));
+   const path=a.i<b.i?list.slice(a.i+1,b.i+1):list.slice(a.i+1).concat(list.slice(0,b.i+1));
+   parts.push([...path,oriented(b.line,true),oriented(arc,false),oriented(a.line,false)])
+  }
+  sectors.set(f.edge,other);return parts
+ }
+ function attachedCycles(face,k,steps,{p,n}){
+  const first=loops.get(face.loop),second=loops.get(first.next);
+  if(!second||second.next!==1)return null;
+  const other=k===face.loop?second:first,f=fins.get(other.first);
+  if(!f||f.next!==other.first||f.vertex!==1||f.plus===null)return null;
+  if(steps.length<4)return null;
+  const start=fins.get(steps[0].mate).vertex,at=new Map([[start,0]]),stack=[],rings=[],used=new Set;
+  if(start===1)return null;
+  for(let i=0;i<steps.length;i++){
+   const {vertex:v,edge}=steps[i];
+   if(v===1||used.has(edge)||fins.get(steps[i].mate).vertex!==steps[(i+steps.length-1)%steps.length].vertex)return null;
+   used.add(edge);stack.push(i);
+   if(!at.has(v)){at.set(v,stack.length);continue}
+   const ring=stack.splice(at.get(v));
+   if(ring.length<2)return null;
+   for(let j=0;j<ring.length-1;j++)at.delete(steps[ring[j]].vertex);
+   rings.push(ring)
+  }
+  if(stack.length||rings.length<2)return null;
+  let rim=null;
+  for(const r of rings){
+   const path=[];
+   for(const i of r){
+    const f=steps[i],q=pts.get(verts.get(fins.get(f.mate).vertex)),mid=edgePoints.get(f.edge);
+    if(!q||!mid)return null;
+    path.push(q,...f.plus?mid:mid.slice().reverse())
+   }
+   const turn=winding(path,p,n);if(turn!==0){if(rim||Math.abs(turn)!==1)return null;rim=r}
+  }
+  if(!rim)return null;
+  const vertices=new Set(rim.map(i=>steps[i].vertex)),seen=new Set;
+  for(const r of rings)if(r!==rim){
+   let contacts=0;
+   for(const i of r){
+    const v=steps[i].vertex;
+    if(seen.has(v))return null;
+    seen.add(v);if(vertices.has(v))contacts++
+   }
+   if(contacts!==1)return null
+  }
+  return [rim,...rings.filter(r=>r!==rim)]
+ }
  function unslit(steps,known,surface){
   const shared=f=>fins.get(f.mate).loop!==1;
   if(![51,52,54,124].includes(surface.t)||steps.every(shared)||!steps.some(shared))return null;
@@ -5401,7 +5539,7 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
   // Finding the frame of a face may already write some of its corners.
   const known=coordinates.length;
   if(surface.t===51){cylinderCount++;if(owner.id!==face.id)sharedCylinders++}
-  let support,same=face.plus===surface.plus;
+  let support,slit=null,same=face.plus===surface.plus;
   if(surface.t===56)({support,same}=tube(face,surface));
   else if(surface.t===124)support=splineSurface(surface);
   else if(surface.t===60){
@@ -5470,9 +5608,13 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
    more+=","+real(Math.atan(Math.abs(slope)))
   }
   if(t===54)more+=","+real(mm(a[7]));
+  const tip=t===54&&Math.abs(a[6])<a[7]&&dome(face,p,n,mm(a[6]),mm(a[7]),same);
+  if(tip)({support,slit}=tip);
+  else{
   const start=fins.get(loops.get(face.loop)?.first);
   const direction=(t===51||t===52)&&start?.vertex===1?meridian(axis):t===51||t===52?clearSeam(face,p,axis,a.slice(-3)):a.slice(-3);
-  support=add(names[t]+"('',"+place(p,...(t===53&&sphereFrame(face,p,same)||[axis,direction]))+more+")");
+  support=add(names[t]+"('',"+place(p,...(t===53&&sphereFrame(face,p,same)||[axis,direction]))+more+")")
+  }
   }
   const bounds=[];let halves=null,rim=null,borders=0;
   for(let k=face.loop;k!==1;){
@@ -5496,12 +5638,20 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
     steps.push(f);
     id=f.next
    }while(id!==loop.first);
+   if(!sheet&&k===face.loop&&[50,51,52].includes(surface.t)&&steps.length===list.length){
+    const start=fins.get(loops.get(loop.next)?.first),circle=geom.get(edges.get(start?.edge)?.curve);
+    const cycles=circle?.t===31&&attachedCycles(face,k,steps,circle);
+    if(cycles)halves=cutBand(steps,list,cycles,surface)
+   }
+   if(halves){k=loop.next;continue}
    const rings=sheet&&unslit(steps,known,surface);
    if(rings){
     for(const ring of rings)bounds.push(add("FACE_BOUND('',"+add("EDGE_LOOP('',("+ring.map(i=>list[i]).join(",")+"))")+",.T.)"));
     k=loop.next;continue
    }
+   if(steps.length===1&&sectors.has(steps[0].edge))list.splice(0,1,...sectors.get(steps[0].edge));
    need(list.length>0,"contorno vacío");
+   if(slit&&steps.length===list.length)list.unshift(...slit);
    borders++;if(surface.t===52&&list.length>1&&steps.length===list.length)rim=[steps,list];
    bounds.push(add("FACE_BOUND('',"+add("EDGE_LOOP('',("+list.join(",")+"))")+",.T.)"));
    k=loop.next
@@ -5516,10 +5666,10 @@ function swBoundary(ps,need,fileName,inspect=false,mode=false){
    need(p&&[53,54,68].includes(surface.t),"cara sin límites");
    bounds.push(add("FACE_BOUND('',"+add("VERTEX_LOOP('',"+vertex(-face.id-1e9,p)+")")+",.T.)"))
   }
-  need(bounds.length,"cara sin límites");
+  need(halves||bounds.length,"cara sin límites");
   // The tip itself may come as a loop of one point, already left out.
   if(rim&&borders===1)halves=splitTip(surface,...rim);
-  if(halves)tips++;
+  if(halves)tips+=halves.length-1;
   if(halves)top.push(halves.map(h=>add("ADVANCED_FACE('',("+add("FACE_BOUND('',"+add("EDGE_LOOP('',("+h.join(",")+"))")+",.T.)")+"),"+support+","+bool(same)+")")).join(","));
   else top.push(add("ADVANCED_FACE('',("+bounds.join(",")+"),"+support+","+bool(same)+")"));
   if(sheet)try{noteBands(face,surface,top.at(-1))}catch(error){if(work<=0)throw error}
